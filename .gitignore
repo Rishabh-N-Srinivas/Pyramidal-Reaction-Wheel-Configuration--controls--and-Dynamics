@@ -1,0 +1,13 @@
+# Simulink generated files and folders
+slprj/
+*.slxc
+
+# MATLAB autosave and backup files
+*.asv
+*.m~
+
+# Operating system files
+Thumbs.db
+.DS_Store
+
+/Satellite_Attitude/Results/20261203_142057_643_simulink/all_results.mat
