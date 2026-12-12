@@ -38,9 +38,9 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
             -4227.092,3310000,-2846.176;11734.702,-2846.176,3753000];
 
         % Elevation of the SHAFT above XY, not angle from Z or wheel disk.
-        % Your stated 54.7 degrees above XY remains an assumption until CAD
-        % confirms its reference. Use 90-54.7 if it was measured from Z.
-        cfg.beta_deg = 90 - 54.7;
+        % Your stated 35.3 degrees above XY remains an assumption until CAD
+        % confirms its reference. Use 90-35.3 if it was measured from Z.
+        cfg.beta_deg = 35.3;
         a = cosd(cfg.beta_deg)/sqrt(2); c = sind(cfg.beta_deg);
         P.G = [-a,-a,a,a;-a,a,a,-a;c,c,c,c];
         % Columns: corners (+X,+Y), (+X,-Y), (-X,-Y), (-X,+Y).
@@ -125,7 +125,7 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
             'LQR tuning','tuned_lqr_gains.mat');
         cfg.gainFiles.LQI = fullfile(projectFolder,'Motor Tuning', ...
             'LQI tuning','tuned_lqi_gains.mat');
-        cfg = loadSavedDesigns(cfg);
+        
 
         %% 5. ONE shared outer attitude PD controller for every wheel design
         % q is scalar-first Hamilton, body-to-inertial; omega is in body axes.
@@ -173,6 +173,8 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
         cfg.ExportExcel = true;
     end
 
+    cfg = loadSavedDesigns(cfg);
+
     %% Select a controller/scenario without rebuilding the physical model
     cfg.ControllerName = upper(char(controllerName));
     cfg.ControllerID = find(strcmpi(cfg.controllerNames,cfg.ControllerName),1);
@@ -199,12 +201,16 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
     dq = [cos(angle/2);sin(angle/2)*axis];
     cfg.qTarget = quatProduct(q0,dq);
     if ~cfg.UseAttitude, cfg.qTarget = q0; end
-    time = [0;cfg.StepTime;cfg.StopTime];
-    cfg.qReference = timeseries([q0';cfg.qTarget';cfg.qTarget'],time);
-    cfg.qReference = setinterpmethod(cfg.qReference,'zoh');
-    cfg.wheelReference = timeseries([zeros(1,4); ...
-        cfg.WheelStepReference';cfg.WheelStepReference'],time);
-    cfg.wheelReference = setinterpmethod(cfg.wheelReference,'zoh');
+
+
+    time = [0; cfg.StepTime; cfg.StepTime; cfg.StopTime];
+
+    qValues = [q0.'; q0.'; cfg.qTarget.'; cfg.qTarget.'];
+    wheelValues = [zeros(2,4); repmat(cfg.WheelStepReference.', 2, 1)];
+
+    cfg.qReference = [time, qValues];
+    cfg.wheelReference = [time, wheelValues];
+
     P = cfg.P;
     Outer = cfg.Outer;
 end

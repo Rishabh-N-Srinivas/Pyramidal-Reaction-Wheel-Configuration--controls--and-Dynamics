@@ -36,11 +36,12 @@
 % https://www.mathworks.com/help/simulink/slref/simulink.simulationinput.setvariable.html
 
 %% 1. Initialize the motor objects, then select the motor on ONE line
-addpath(fileparts(fileparts(mfilename('fullpath'))));
-motor_setup; % May call clear; keep motor selection AFTER this line.
 tuningFolder = fileparts(mfilename('fullpath'));
+projectFolder = fileparts(fileparts(tuningFolder));
+addpath(projectFolder);
+motor_setup;
 
-motor = motor_12v; % CHANGE THIS LINE to motor_12v to tune the 12 V motor.
+motor = motor_6v; % CHANGE THIS LINE to motor_12v to tune the 12 V motor.
 
 motorName = string(motor.name);
 Target_speed = 3000*2*pi/60; % rad/s, common target for either motor

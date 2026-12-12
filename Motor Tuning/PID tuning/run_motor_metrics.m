@@ -3,7 +3,9 @@
 clear; clc;
 
 %% Initialize motors using the setup script in the parent folder
-addpath(fileparts(fileparts(mfilename('fullpath'))));
+tuningFolder = fileparts(mfilename('fullpath'));
+projectFolder = fileparts(fileparts(tuningFolder));
+addpath(projectFolder);
 motor_setup;
 
 % motor_setup calls clear, so define these paths AFTER running it.
@@ -19,23 +21,23 @@ N = 50;                      % derivative filter bandwidth, rad/s
 b = 1;                       % proportional setpoint weight, NOT motor damping
 Ff = 1/dcgain(target_tf);     % steady-state voltage/speed feedforward
 Kaw = Ki/Kp;                 % anti-windup tracking rate, 1/s
-Target_Speed = 3000*2*pi/60;   % 3000 rpm converted to rad/s
+Target_speed = 3000*2*pi/60;   % 3000 rpm converted to rad/s
 Vmax = motor_6v.max_voltage;   % Maximum motor voltage, V
 Vmin = -Vmax;                  % Minimum motor voltage, V
 
 
 %% Configure your uploaded model (changes stay in memory unless you save it)
-model = 'C:\Users\shib\OneDrive - andrew.cmu.edu\argus\Reaction Wheel 2\Motor Tuning\PID_tuning.slx';
-load_system(model);
-
-out = sim(model);
+modelName = 'PID_tuning';
+modelFile = fullfile(tuningFolder, [modelName '.slx']);
+load_system(modelFile);
+out = sim(modelName);
 
 %% Response metrics and electrical energy up to 2% settling
 w = out.logsout.get('omega').Values;
 v = out.logsout.get('voltage').Values;
 i = out.logsout.get('current').Values;
 t = w.Time; omega = squeeze(w.Data);
-S = stepinfo(omega,t,Target_Speed,0,'SettlingTimeThreshold',0.02);
+S = stepinfo(omega,t,Target_speed,0,'SettlingTimeThreshold',0.02);
 energy_J = NaN;
 if isfinite(S.SettlingTime) && S.SettlingTime < t(end)
     % Include both electrical signals' sample times and the settling instant.

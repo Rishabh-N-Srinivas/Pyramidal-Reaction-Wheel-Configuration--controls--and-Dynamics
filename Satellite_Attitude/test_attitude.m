@@ -190,6 +190,12 @@ function [r,c] = inspectRun(r,cfg)
     r.power = r.voltage.*r.current;
     r.drawn_power = max(r.power,0);
     r.total_drawn_power = sum(r.drawn_power,2);
+    expectedEnergy_J = cumtrapz(t, r.drawn_power);
+    maxError_J = max(abs(r.energy_drawn - expectedEnergy_J), [], 1);
+    tolerance_J = 1e-6 + 0.001 * expectedEnergy_J(end,:);
+
+    assert(all(maxError_J <= tolerance_J), ...
+        'Logged energy_drawn disagrees with integrated motor power.');
     r.total_drawn_energy = sum(r.energy_drawn,2);
     q = r.q./vecnorm(r.q,2,2);
     hbody = (P.J_locked*r.body_rate')'+(P.G*(r.wheel_speed.*P.Jwheel')')';
@@ -206,6 +212,20 @@ function [r,c] = inspectRun(r,cfg)
     c.PhysicsOK = c.RelativeMomentumResidual<cfg.metrics.MaxMomentumRelative && ...
         c.MaxQuaternionNormError<cfg.metrics.MaxQuaternionNormError;
     predictedRef = repmat(cfg.qTarget',sum(t>cfg.StepTime),1);
+
+    beforeStep = t < cfg.StepTime - 1e-8;
+    qInitial = cfg.initial.q(:);
+    qInitial = qInitial / norm(qInitial);
+
+    qBefore = qnormRows(r.q_ref(beforeStep,:));
+    assert(all(abs(qBefore * qInitial) > 1 - 1e-8), ...
+        'Attitude reference changed before the step.');
+
+    if ~cfg.UseAttitude
+        assert(all(abs(r.wheel_reference(beforeStep,:)) < 1e-6, 'all'), ...
+        'Wheel-speed reference changed before the step.');
+end
+
     assert(all(abs(sum(qnormRows(r.q_ref(t>cfg.StepTime,:)).*predictedRef,2))>1-1e-8), ...
         'q_ref does not match the selected attitude command. Check the reference source.');
     if ~cfg.UseAttitude
@@ -213,7 +233,7 @@ function [r,c] = inspectRun(r,cfg)
             'Wheel-step reference does not match cfg.WheelStepReference.');
     end
     r.checks = c;
-end
+    end
 
 function raw = expectedVoltage(r,cfg)
     w = r.wheel_speed; i = r.current; ref = r.wheel_reference;

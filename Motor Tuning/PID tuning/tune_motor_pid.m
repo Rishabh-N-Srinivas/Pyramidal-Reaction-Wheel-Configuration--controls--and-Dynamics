@@ -19,9 +19,10 @@
 % https://www.mathworks.com/help/control/ref/dynamicsystem.stepinfo.html
 
 clear; clc;
-addpath(fileparts(fileparts(mfilename('fullpath'))));
-motor_setup; % Your setup may call clear, so define everything below it.
 tuningFolder = fileparts(mfilename('fullpath'));
+projectFolder = fileparts(fileparts(tuningFolder));
+addpath(projectFolder);
+motor_setup;
 
 %% 1. Target, voltage limits, and current gains for a fair baseline
 Target_speed = 3000*2*pi/60; % rad/s

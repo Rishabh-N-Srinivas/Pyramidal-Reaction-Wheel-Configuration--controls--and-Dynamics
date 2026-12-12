@@ -1,6 +1,9 @@
 %% Run before simulating your hand-built continuous-time LQR motor model.
 % motor_setup.m and Motor.m must be on the MATLAB path.
 % This script defines variables only; it does not edit the Simulink model.
+tuningFolder = fileparts(mfilename('fullpath'));
+projectFolder = fileparts(fileparts(tuningFolder));
+addpath(projectFolder);
 motor_setup;
 
 %% Reference and actuator limits
@@ -9,7 +12,8 @@ Vmax = motor_6v.max_voltage;
 Vmin = -Vmax;
 
 %% Full motor model from your class: x = [theta; omega; current]
-[A_motor,B_motor,C_motor,D_motor] = ssdata(motor_6v.ss_model);
+ss_model = motor_6v.ss_model;
+[A_motor,B_motor,C_motor,D_motor] = ssdata(ss_model);
 % Native State-Space block: A_motor, B_motor, C_motor, D_motor.
 % Initial conditions: [0;0;0]. Demux its output into three scalar signals.
 
