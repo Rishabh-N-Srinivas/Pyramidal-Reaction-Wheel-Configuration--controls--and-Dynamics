@@ -36,6 +36,7 @@
 % https://www.mathworks.com/help/simulink/slref/simulink.simulationinput.setvariable.html
 
 %% 1. Initialize the motor objects, then select the motor on ONE line
+clear saveLQITuning;
 tuningFolder = fileparts(mfilename('fullpath'));
 projectFolder = fileparts(fileparts(tuningFolder));
 addpath(projectFolder);
@@ -164,7 +165,7 @@ if ~any(comparison.MeetsGoals(2:end))
     warning('No tested LQI met every goal. Inspect results or increase the search budget.');
 end
 
-%% 7. Leave the selected design in the workspace and save its constants
+%% 7. Leave the selected design in the workspace
 chosen = best(cfg.selectedProfile);
 q_omega = chosen.q_omega; q_current = chosen.q_current;
 q_integral = chosen.q_integral; r_voltage = chosen.r_voltage;
@@ -182,16 +183,13 @@ fprintf('q_omega=%.12g; q_current=%.12g; q_integral=%.12g; r_voltage=%.12g;\n', 
     q_omega,q_current,q_integral,r_voltage);
 fprintf('K_omega_LQI=%.12g; K_current_LQI=%.12g; K_integral_LQI=%.12g; Kaw_LQI=%.12g;\n', ...
     K_omega_LQI,K_current_LQI,K_integral_LQI,Kaw_LQI);
-save(fullfile(tuningFolder,'tuned_lqi_gains.mat'), ...
-    'q_omega','q_current','q_integral','r_voltage','Q_lqi','R_lqi','K_LQI', ...
-    'K_omega_LQI','K_current_LQI','K_integral_LQI','Kaw_LQI','Taw_LQI', ...
-    'Target_speed','Vmax','Vmin','motorName');
 
-%% 8. Save every tested design and result to a new Excel workbook
-stamp = char(datetime('now','Format','yyyyMMdd_HHmmss_SSS'));
-spreadsheetFile = fullfile(tuningFolder,['lqi_tuning_results_' stamp '.xlsx']);
-writetable(excelValues(searchHistory),spreadsheetFile,'Sheet','All Trials');
-writetable(excelValues(comparison),spreadsheetFile,'Sheet','Comparison');
+%% 8. Prepare an optional export for this run
+gainData = struct('q_omega',q_omega,'q_current',q_current,'q_integral',q_integral, ...
+    'r_voltage',r_voltage,'Q_lqi',Q_lqi,'R_lqi',R_lqi,'K_LQI',K_LQI, ...
+    'K_omega_LQI',K_omega_LQI,'K_current_LQI',K_current_LQI, ...
+    'K_integral_LQI',K_integral_LQI,'Kaw_LQI',Kaw_LQI,'Taw_LQI',Taw_LQI, ...
+    'Target_speed',Target_speed,'Vmax',Vmax,'Vmin',Vmin,'motorName',motorName);
 runSettings = table(motorName,string(modelFile),Target_speed,Vmax,Vmin,cfg.stepTime, ...
     cfg.horizon,cfg.maxOvershoot,cfg.maxTailError,cfg.maxRise,cfg.maxSettling, ...
     cfg.gridPoints,cfg.nRandom,cfg.maxEvaluations,integral_time_scale, ...
@@ -200,14 +198,17 @@ runSettings = table(motorName,string(modelFile),Target_speed,Vmax,Vmin,cfg.stepT
     'Window_s','MaxOvershoot_pct','MaxTailError_pct','MaxRiseTime_s', ...
     'MaxSettlingTime_s','GridPointsPerWeight','RandomTrials', ...
     'MaxEvaluationsPerProfile','IntegralNormalizationTime_s','SelectedProfile'});
-writetable(runSettings,spreadsheetFile,'Sheet','Run Settings');
 objectiveWeights = [table(cfg.profileNames','VariableNames',{'Profile'}), ...
     array2table(cfg.weights,'VariableNames',{'RiseTime','SettlingTime', ...
     'Energy','PeakPower','Overshoot','SteadyStateError'})];
-writetable(objectiveWeights,spreadsheetFile,'Sheet','Objective Weights');
-save(fullfile(tuningFolder,['lqi_tuning_results_' stamp '.mat']), ...
-    'cfg','comparison','searchHistory','responses');
-fprintf('\nExcel results saved to:\n%s\n',spreadsheetFile);
+resultData = struct;
+resultData.cfg = cfg;
+resultData.comparison = comparison;
+resultData.searchHistory = searchHistory;
+resultData.responses = responses;
+saveLQITuning = @() writeTuningFiles(tuningFolder,gainData,resultData, ...
+    runSettings,objectiveWeights);
+fprintf('To save this run, call saveLQITuning() in the Command Window.\n');
 
 %% 9. Compare speed, electrical power, and current
 figure('Name','LQI tuning comparison'); tiledlayout(3,1);
@@ -227,6 +228,19 @@ for panel = 1:3
     elseif panel == 2, ylabel('Terminal power (W)');
     else, ylabel('Current (A)'); xlabel('Time after step (s)');
     end
+end
+
+%% Write tuning files only when saveLQITuning() is called
+function writeTuningFiles(folder,gainData,resultData,runSettings,objectiveWeights)
+    reportFile = fullfile(folder,'lqi_tuning_report.xlsx');
+    writetable(excelValues(resultData.searchHistory),reportFile, ...
+        'Sheet','All Trials','WriteMode','replacefile');
+    writetable(excelValues(resultData.comparison),reportFile,'Sheet','Comparison');
+    writetable(runSettings,reportFile,'Sheet','Run Settings');
+    writetable(objectiveWeights,reportFile,'Sheet','Objective Weights');
+    save(fullfile(folder,'lqi_tuning_results.mat'),'-struct','resultData');
+    save(fullfile(folder,'tuned_lqi_gains.mat'),'-struct','gainData');
+    fprintf('LQI tuning files saved in %s\n',folder);
 end
 
 %% Helper: compute all three LQI gains and the independent anti-windup gain
@@ -359,7 +373,7 @@ function [best,history] = searchWeights(start,d0,m0,baseInput,cfg)
         table(errors(:),'VariableNames',{'SimulationError'})];
     history.SimulationOK = strlength(history.SimulationError) == 0;
     if any(~history.SimulationOK)
-        warning('%d trials failed. Inspect SimulationError in the Excel workbook.', ...
+        warning('%d trials failed. See the SimulationError column in searchHistory.', ...
             sum(~history.SimulationOK));
     end
 

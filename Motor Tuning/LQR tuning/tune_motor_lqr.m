@@ -30,6 +30,7 @@
 % https://www.mathworks.com/help/simulink/slref/simulink.simulationinput.setvariable.html
 
 %% 1. Initialize the motor objects, then select the motor on ONE line
+clear saveLQRTuning;
 tuningFolder = fileparts(mfilename('fullpath'));
 projectFolder = fileparts(fileparts(tuningFolder));
 addpath(projectFolder);
@@ -145,7 +146,7 @@ if ~any(comparison.MeetsGoals(2:end))
     warning('No tested LQR met every goal. Inspect results or increase the search budget.');
 end
 
-%% 7. Leave the selected design in the workspace and save its constants
+%% 7. Leave the selected design in the workspace
 chosen = best(cfg.selectedProfile);
 q_omega = chosen.q_omega; q_current = chosen.q_current; r_voltage = chosen.r_voltage;
 Q_lqr = diag([chosen.Q_speed,chosen.Q_current]); R_lqr = chosen.R_voltage;
@@ -159,29 +160,29 @@ fprintf('q_omega=%.12g; q_current=%.12g; r_voltage=%.12g;\n', ...
     q_omega,q_current,r_voltage);
 fprintf('K_omega=%.12g; K_current=%.12g; Nbar_LQR=%.12g;\n', ...
     K_omega,K_current,Nbar_LQR);
-save(fullfile(tuningFolder,'tuned_lqr_gains.mat'), ...
-    'q_omega','q_current','r_voltage','Q_lqr','R_lqr','K_LQR', ...
-    'K_omega','K_current','Nbar_LQR','Target_speed','Vmax','Vmin','motorName');
 
-%% 8. Save every tested design and result to a new Excel workbook
-stamp = char(datetime('now','Format','yyyyMMdd_HHmmss_SSS'));
-spreadsheetFile = fullfile(tuningFolder,['lqr_tuning_results_' stamp '.xlsx']);
-writetable(excelValues(searchHistory),spreadsheetFile,'Sheet','All Trials');
-writetable(excelValues(comparison),spreadsheetFile,'Sheet','Comparison');
+%% 8. Prepare an optional export for this run
+gainData = struct('q_omega',q_omega,'q_current',q_current,'r_voltage',r_voltage, ...
+    'Q_lqr',Q_lqr,'R_lqr',R_lqr,'K_LQR',K_LQR,'K_omega',K_omega, ...
+    'K_current',K_current,'Nbar_LQR',Nbar_LQR,'Target_speed',Target_speed, ...
+    'Vmax',Vmax,'Vmin',Vmin,'motorName',motorName);
 runSettings = table(motorName,string(modelFile),Target_speed,Vmax,Vmin,cfg.stepTime, ...
     cfg.horizon,cfg.maxOvershoot,cfg.maxTailError,cfg.maxRise,cfg.maxSettling, ...
     cfg.gridPoints,cfg.maxEvaluations,cfg.profileNames(cfg.selectedProfile), ...
     'VariableNames',{'MotorName','ModelFile','TargetSpeed_rad_s','Vmax_V','Vmin_V','StepTime_s', ...
     'Window_s','MaxOvershoot_pct','MaxTailError_pct','MaxRiseTime_s', ...
     'MaxSettlingTime_s','GridPointsPerAxis','MaxEvaluationsPerProfile','SelectedProfile'});
-writetable(runSettings,spreadsheetFile,'Sheet','Run Settings');
 objectiveWeights = [table(cfg.profileNames','VariableNames',{'Profile'}), ...
     array2table(cfg.weights,'VariableNames',{'RiseTime','SettlingTime', ...
     'Energy','PeakPower','Overshoot','SteadyStateError'})];
-writetable(objectiveWeights,spreadsheetFile,'Sheet','Objective Weights');
-save(fullfile(tuningFolder,['lqr_tuning_results_' stamp '.mat']), ...
-    'cfg','comparison','searchHistory','responses');
-fprintf('\nExcel results saved to:\n%s\n',spreadsheetFile);
+resultData = struct;
+resultData.cfg = cfg;
+resultData.comparison = comparison;
+resultData.searchHistory = searchHistory;
+resultData.responses = responses;
+saveLQRTuning = @() writeTuningFiles(tuningFolder,gainData,resultData, ...
+    runSettings,objectiveWeights);
+fprintf('To save this run, call saveLQRTuning() in the Command Window.\n');
 
 %% 9. Compare speed, electrical power, and current
 figure('Name','LQR tuning comparison'); tiledlayout(3,1);
@@ -201,6 +202,19 @@ for panel = 1:3
     elseif panel == 2, ylabel('Terminal power (W)');
     else, ylabel('Current (A)'); xlabel('Time after step (s)');
     end
+end
+
+%% Write tuning files only when saveLQRTuning() is called
+function writeTuningFiles(folder,gainData,resultData,runSettings,objectiveWeights)
+    reportFile = fullfile(folder,'lqr_tuning_report.xlsx');
+    writetable(excelValues(resultData.searchHistory),reportFile, ...
+        'Sheet','All Trials','WriteMode','replacefile');
+    writetable(excelValues(resultData.comparison),reportFile,'Sheet','Comparison');
+    writetable(runSettings,reportFile,'Sheet','Run Settings');
+    writetable(objectiveWeights,reportFile,'Sheet','Objective Weights');
+    save(fullfile(folder,'lqr_tuning_results.mat'),'-struct','resultData');
+    save(fullfile(folder,'tuned_lqr_gains.mat'),'-struct','gainData');
+    fprintf('LQR tuning files saved in %s\n',folder);
 end
 
 %% Helper: turn weights into LQR gains and nominal reference scaling
@@ -309,7 +323,7 @@ function [best,history] = searchWeights(start,d0,m0,baseInput,cfg)
         table(errors(:),'VariableNames',{'SimulationError'})];
     history.SimulationOK = strlength(history.SimulationError) == 0;
     if any(~history.SimulationOK)
-        warning('%d trials failed. Inspect SimulationError in the Excel workbook.', ...
+        warning('%d trials failed. See the SimulationError column in searchHistory.', ...
             sum(~history.SimulationOK));
     end
 

@@ -134,10 +134,10 @@ fprintf('\nSelected profile: %s\n',cfg.profileNames(cfg.selectedProfile));
 fprintf('Kp=%.12g; Ki=%.12g; Kd=%.12g; N=%.12g; b=%.12g; Kaw=%.12g;\n',p);
 fprintf('Ff=%.12g; Vmax=%.12g; Vmin=%.12g; Target_speed=%.12g;\n', ...
     Ff,Vmax,Vmin,Target_speed);
-save(fullfile(tuningFolder,'tuned_motor_gains.mat'), ...
-    'Kp','Ki','Kd','N','b','Kaw','Ff','Vmax','Vmin','Target_speed');
-writetable(comparison,fullfile(tuningFolder,'motor_tuning_comparison.csv'));
-writetable(searchHistory,fullfile(tuningFolder,'motor_tuning_history.csv'));
+gainData = struct('Kp',Kp,'Ki',Ki,'Kd',Kd,'N',N,'b',b,'Kaw',Kaw, ...
+    'Ff',Ff,'Vmax',Vmax,'Vmin',Vmin,'Target_speed',Target_speed);
+savePIDTuning = @() writeTuningFiles(tuningFolder,gainData,comparison,searchHistory);
+fprintf('To save this run, call savePIDTuning() in the Command Window.\n');
 
 figure('Name','PID tuning comparison');
 tiledlayout(3,1);
@@ -157,6 +157,14 @@ for panel = 1:3
     elseif panel == 2, ylabel('Terminal power (W)');
     else, ylabel('Current (A)'); xlabel('Time after step (s)');
     end
+end
+
+%% Write tuning files only when savePIDTuning() is called
+function writeTuningFiles(folder,gainData,comparison,searchHistory)
+    writetable(comparison,fullfile(folder,'motor_tuning_comparison.csv'));
+    writetable(searchHistory,fullfile(folder,'motor_tuning_history.csv'));
+    save(fullfile(folder,'tuned_motor_gains.mat'),'-struct','gainData');
+    fprintf('PID tuning files saved in %s\n',folder);
 end
 
 %% Helper functions: evaluation, scoring, and search
@@ -286,7 +294,7 @@ function [gains,history] = searchGains(seeds,m0,baseInput,cfg)
     history = [array2table(P,'VariableNames',{'Kp','Ki','Kd','N','b','Kaw'}), ...
         struct2table(M(:)),table(failures(:),'VariableNames',{'SimulationError'})];
     if nFailed > 0
-        warning('%d trials failed. See SimulationError in motor_tuning_history.csv.',nFailed);
+        warning('%d trials failed. See the SimulationError column in searchHistory.',nFailed);
     end
 
     function value = evaluate(x,profile)
