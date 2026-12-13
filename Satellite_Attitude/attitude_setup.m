@@ -1,25 +1,28 @@
-function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
+function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg,gainProfile)
 %ATTITUDE_SETUP Configure the hand-built satellite_attitude.slx model.
 %   [cfg,P,Outer] = attitude_setup;                 % PID, attitude step
 %   [cfg,P,Outer] = attitude_setup('LQI','wheel_step');
 %   [cfg,P,Outer] = attitude_setup('LQR','attitude_step',cfg);
+%   [cfg,P,Outer] = attitude_setup('LQI','attitude_step',12,'Fast');
 %
 % Put this folder beside "Motor Tuning", with Motor.m/motor_setup.m above it.
 % This function sets values; it never creates or rewires Simulink blocks.
-% The optional third input reuses an existing configuration and motor design.
+% Pass an existing cfg to reuse it, or pass 6 or 12 to select a fresh motor.
+% The optional fourth input selects Energy, Balanced, or Fast.
 % Keep cfg, P and Outer in the base workspace for manual Simulink runs.
 
     if nargin < 1 || isempty(controllerName), controllerName = 'PID'; end
     if nargin < 2 || isempty(scenarioName), scenarioName = 'attitude_step'; end
 
-    if nargin < 3 || isempty(cfg)
-        %% 1. Paths and your existing 6 V physical motor object
+    if nargin < 3, cfg = []; end
+    if nargin < 4, gainProfile = []; end
+
+    if isempty(cfg) || isnumeric(cfg)
+        %% 1. Choose a motor and load its tuned wheel-speed gains
         thisFolder = fileparts(mfilename('fullpath'));
         projectFolder = fileparts(thisFolder);
-        addpath(thisFolder,projectFolder);
-        motor = loadSelectedMotor();
-        assert(abs(motor.max_voltage-6) < 1e-12, ...
-            'This first comparison is configured for the 6 V motor.');
+        [wheelGains,gainInfo,motor] = reaction_wheel_gains(cfg,gainProfile);
+        cfg = struct;
 
         cfg.folder = thisFolder;
         cfg.projectFolder = projectFolder;
@@ -71,51 +74,14 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
         cfg.motorModel.C = C;
         cfg.motorModel.D = zeros(3,2);
 
-        %% 4. Editable 6 V baseline wheel controllers, NOT optimized profiles
-        % These use the starting designs in your uploaded setup/metrics files.
-        % No 12 V saved gains are loaded automatically.
-        cfg.gains.PID.Kp = 0.0587165113301753;
-        cfg.gains.PID.Ki = 0.690049616376196;
-        cfg.gains.PID.Kd = 1.47554594650596e-7;
-        cfg.gains.PID.N = 50;
-        cfg.gains.PID.b = 1;
-        cfg.gains.PID.Kaw = cfg.gains.PID.Ki/cfg.gains.PID.Kp;
-        cfg.gains.PID.Ff = 1/dcgain(motor.omega_tf);
+        %% 4. Tuned wheel-speed controllers for the selected motor
+        cfg.gains = wheelGains;
+        cfg.design = gainInfo.Design;
+        cfg.gainProfile = gainInfo.Profile;
+        cfg.gainSource = gainInfo.Source;
+        cfg.nominalSpeed = gainInfo.TargetSpeed;
 
-        cfg.design.LQR.q_omega = 1;
-        cfg.design.LQR.q_current = 0.1;
-        cfg.design.LQR.r_voltage = 0.1;
-        cfg.design.LQI.q_omega = 1;
-        cfg.design.LQI.q_current = 0.1;
-        cfg.design.LQI.q_integral = 1;
-        cfg.design.LQI.r_voltage = 0.1;
-        cfg.design.LQI.Kaw = 50;
-        cfg.nominalSpeed = 3000*2*pi/60;
-        omegaScale = cfg.nominalSpeed;
-        currentScale = cfg.Vmax/motor.resistance;
-        integralScale = omegaScale*0.05;
-        As = A(2:3,2:3); Bs = B(2:3,:); Cs = [1 0];
-        d = cfg.design.LQR;
-        Q = diag([d.q_omega/omegaScale^2,d.q_current/currentScale^2]);
-        R = d.r_voltage/cfg.Vmax^2;
-        K = lqr(As,Bs,Q,R);
-        cfg.gains.LQR.K_omega = K(1);
-        cfg.gains.LQR.K_current = K(2);
-        cfg.gains.LQR.Nbar = -1/(Cs*((As-Bs*K)\Bs));
-        d = cfg.design.LQI;
-        Q = diag([d.q_omega/omegaScale^2,d.q_current/currentScale^2, ...
-            d.q_integral/integralScale^2]);
-        R = d.r_voltage/cfg.Vmax^2;
-        K = lqi(ss(As,Bs,Cs,0),Q,R);
-        cfg.gains.LQI.K_omega = K(1);
-        cfg.gains.LQI.K_current = K(2);
-        cfg.gains.LQI.K_integral = -K(3);
-        cfg.gains.LQI.Kaw = d.Kaw;
-        cfg.gainSource.PID = '6 V editable baseline';
-        cfg.gainSource.LQR = '6 V editable baseline';
-        cfg.gainSource.LQI = '6 V editable baseline';
-
-        % Change an individual flag to true ONLY after saving a 6 V design.
+        % Optional MAT-file overrides for replaying custom or older designs.
         cfg.loadSaved.PID = false;
         cfg.loadSaved.LQR = false;
         cfg.loadSaved.LQI = false;
@@ -125,7 +91,6 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
             'LQR tuning','tuned_lqr_gains.mat');
         cfg.gainFiles.LQI = fullfile(projectFolder,'Motor Tuning', ...
             'LQI tuning','tuned_lqi_gains.mat');
-        
 
         %% 5. ONE shared outer attitude PD controller for every wheel design
         % q is scalar-first Hamilton, body-to-inertial; omega is in body axes.
@@ -171,6 +136,13 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
         cfg.ShowSummaryFigures = true;
         cfg.SaveMotorPlots = true;
         cfg.ExportExcel = true;
+    elseif ~isempty(gainProfile)
+        [cfg.gains,gainInfo] = reaction_wheel_gains(cfg.Vmax,gainProfile);
+        assert(strcmp(cfg.motorName,gainInfo.MotorName), ...
+            'Build a fresh configuration to switch motor voltage.');
+        cfg.design = gainInfo.Design;
+        cfg.gainProfile = gainInfo.Profile;
+        cfg.gainSource = gainInfo.Source;
     end
 
     cfg = loadSavedDesigns(cfg);
@@ -202,7 +174,6 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
     cfg.qTarget = quatProduct(q0,dq);
     if ~cfg.UseAttitude, cfg.qTarget = q0; end
 
-
     time = [0; cfg.StepTime; cfg.StepTime; cfg.StopTime];
 
     qValues = [q0.'; q0.'; cfg.qTarget.'; cfg.qTarget.'];
@@ -215,12 +186,6 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg)
     Outer = cfg.Outer;
 end
 
-function motor = loadSelectedMotor()
-    % Isolate any clear statements in an older motor_setup from the caller.
-    motor_setup;
-    motor = motor_6v; % The selected first-version motor: 6 V.
-end
-
 function cfg = loadSavedDesigns(cfg)
     for name = {'PID','LQR','LQI'}
         key = name{1};
@@ -229,7 +194,7 @@ function cfg = loadSavedDesigns(cfg)
         assert(isfile(file),'Missing %s gains file: %s',key,file);
         g = load(file);
         assert(isfield(g,'Vmax') && abs(g.Vmax-cfg.Vmax)<1e-9, ...
-            '%s gains are not identified as a matching 6 V design. Retune/select the correct file.',key);
+            '%s gains do not match the configured %g V motor.',key,cfg.Vmax);
         if isfield(g,'motorName')
             assert(strcmp(char(g.motorName),cfg.motorName), ...
                 '%s gains identify a different motor: %s.',key,char(g.motorName));
@@ -248,7 +213,7 @@ function cfg = loadSavedDesigns(cfg)
                 cfg.gains.LQI.K_integral = g.K_integral_LQI;
                 cfg.gains.LQI.Kaw = g.Kaw_LQI;
         end
-        cfg.gainSource.(key) = ['saved 6 V design: ' file];
+        cfg.gainSource.(key) = sprintf('saved %g V design: %s',cfg.Vmax,file);
     end
 end
 

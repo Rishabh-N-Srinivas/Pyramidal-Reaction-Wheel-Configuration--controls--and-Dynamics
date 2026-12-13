@@ -1,30 +1,29 @@
-%% Located in "Motor Tuning", with motor_setup.m and Motor.m one folder above.
+%% Run the PID speed-step test using the shared gain catalog
 % Uses radians/second throughout the feedback loop. Starts from rest.
-clear; clc;
 
-%% Initialize motors using the setup script in the parent folder
+% Set motorVoltage and gainProfile in the workspace before running this script.
+% Defaults are 6 V and Balanced.
 tuningFolder = fileparts(mfilename('fullpath'));
 projectFolder = fileparts(fileparts(tuningFolder));
-addpath(projectFolder);
-motor_setup;
+addpath(fullfile(projectFolder,'Satellite_Attitude'));
+if ~exist('motorVoltage','var'), motorVoltage = 6; end
+if ~exist('gainProfile','var'), gainProfile = 'Balanced'; end
+[wheelGains,gainInfo,motor] = reaction_wheel_gains(motorVoltage,gainProfile);
 
-% motor_setup calls clear, so define these paths AFTER running it.
-tuningFolder = fileparts(mfilename('fullpath'));
-target_tf = motor_6v.omega_tf; % voltage -> speed
-current_tf = motor_6v.current_tf;
+Target_speed = gainInfo.TargetSpeed;
+Vmax = motor.max_voltage;
+Vmin = -Vmax;
 
-%% Controller constants: starting gains, not retuned for this model
-Kp = 0.0587165113301753;
-Ki = 0.690049616376196;
-Kd = 1.47554594650596e-7;
-N = 50;                      % derivative filter bandwidth, rad/s
-b = 1;                       % proportional setpoint weight, NOT motor damping
-Ff = 1/dcgain(target_tf);     % steady-state voltage/speed feedforward
-Kaw = Ki/Kp;                 % anti-windup tracking rate, 1/s
-Target_speed = 3000*2*pi/60;   % 3000 rpm converted to rad/s
-Vmax = motor_6v.max_voltage;   % Maximum motor voltage, V
-Vmin = -Vmax;                  % Minimum motor voltage, V
+target_tf = motor.omega_tf;
+current_tf = motor.current_tf;
 
+Kp = wheelGains.PID.Kp;
+Ki = wheelGains.PID.Ki;
+Kd = wheelGains.PID.Kd;
+N = wheelGains.PID.N;
+b = wheelGains.PID.b;
+Ff = wheelGains.PID.Ff;
+Kaw = wheelGains.PID.Kaw;
 
 %% Configure your uploaded model (changes stay in memory unless you save it)
 modelName = 'PID_tuning';
@@ -37,12 +36,17 @@ w = out.logsout.get('omega').Values;
 v = out.logsout.get('voltage').Values;
 i = out.logsout.get('current').Values;
 t = w.Time; omega = squeeze(w.Data);
-S = stepinfo(omega,t,Target_speed,0,'SettlingTimeThreshold',0.02);
+stepTime = str2double(get_param([modelName '/Step'],'Time'));
+afterStep = t >= stepTime;
+assert(nnz(afterStep) >= 2,'The speed log must cover the Step block command.');
+S = stepinfo(omega(afterStep),t(afterStep)-stepTime,Target_speed,0, ...
+    'SettlingTimeThreshold',0.02);
+settlingInstant = stepTime + S.SettlingTime;
 energy_J = NaN;
-if isfinite(S.SettlingTime) && S.SettlingTime < t(end)
-    % Include both electrical signals' sample times and the settling instant.
-    te = unique([0; v.Time(v.Time < S.SettlingTime); ...
-        i.Time(i.Time < S.SettlingTime); S.SettlingTime]);
+if isfinite(settlingInstant) && settlingInstant < t(end)
+    % Integrate on the simulation clock, from the command to settling.
+    te = unique([stepTime; v.Time(v.Time > stepTime & v.Time < settlingInstant); ...
+        i.Time(i.Time > stepTime & i.Time < settlingInstant); settlingInstant]);
     ve = interp1(v.Time,squeeze(v.Data),te);
     ie = interp1(i.Time,squeeze(i.Data),te);
     energy_J = trapz(te,ve.*ie); % net electrical energy at motor terminals

@@ -131,11 +131,20 @@ The Simulink model supplied for the spacecraft portion was saved with MATLAB R20
 
    The reference implementation provides a separate numerical comparison; it is not, by itself, validation of the Simulink model.
 
-For the motor tuning, outer-loop tuning, and visualization workflows, open the corresponding scripts and review their setup sections before running them. Check that the intended motor, model, initial conditions, input data, and output locations are selected. Some tuning scripts create or overwrite saved gain files.
+For the motor tuning, outer-loop tuning, and visualization workflows, open the corresponding scripts and review their setup sections before running them. Check that the intended motor, model, initial conditions, input data, and output locations are selected. The tuning scripts print the MATLAB commands for exporting their workbooks.
 
 ## Controller gains and configuration
 
-The attitude setup contains editable controller gains and options for loading saved motor-controller designs. Saved gain files in the tuning folders are not necessarily applied automatically. Before comparing runs, check `attitude\_setup.m` for the selected controller, gain source and load flags; verify that any saved design matches the selected motor and voltage. Review each run's stored configuration to understand which settings produced it.
+`Satellite_Attitude/reaction_wheel_gains.m` stores the Energy, Balanced, and Fast wheel-speed designs from the PID, LQR, and LQI tuning workbooks. The spacecraft defaults to the 6 V motor and the Balanced profile. From the project root, use:
+
+```matlab
+addpath(fullfile(pwd,'Satellite_Attitude'))
+gains = reaction_wheel_gains(6,'Balanced');
+cfg = attitude_setup('LQI','attitude_step',12,'Fast');
+results = test_attitude('simulink',cfg);
+```
+
+The standalone PID metrics script and LQR/LQI setup scripts use the same catalog. Set `motorVoltage` and `gainProfile` in the MATLAB workspace before running a script to select another design. Each spacecraft run records the source workbook, profile, and trial for its gains.
 
 ## Current scope and limitations
 
