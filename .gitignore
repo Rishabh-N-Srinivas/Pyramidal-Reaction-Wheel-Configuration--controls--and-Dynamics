@@ -5,6 +5,7 @@ slprj/
 # MATLAB autosave and backup files
 *.asv
 *.m~
+*.3mf
 
 # Operating system files
 Thumbs.db

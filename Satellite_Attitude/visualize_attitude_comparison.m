@@ -1,14 +1,14 @@
 function fig = visualize_attitude_comparison(meshFile, options)
 %VISUALIZE_ATTITUDE_COMPARISON Compare baseline and tuned spacecraft pointing.
 %   visualize_attitude_comparison opens the 6 V LQI comparison with a
-%   placeholder satellite. Pass a Fusion STL file to display its geometry,
-%   or use Load STL in the viewer after the runs finish.
+%   placeholder satellite. Pass a Fusion 3MF file to display its geometry,
+%   or use Load 3MF in the viewer after the runs finish.
 %
-%   visualize_attitude_comparison("satellite.stl")
-%   visualize_attitude_comparison("satellite.stl",MeshToBody=eye(3))
+%   visualize_attitude_comparison("satellite.3mf")
+%   visualize_attitude_comparison("satellite.3mf",MeshToBody=eye(3))
 %
 %   MeshToBody maps CAD directions into the simulation body frame.
-%   MeshOrigin sets the rotation center in STL coordinates. Its default is
+%   MeshOrigin sets the rotation center in 3MF coordinates. Its default is
 %   the mesh bounding-box center. The geometry is scaled for display.
 
     arguments
@@ -23,7 +23,7 @@ function fig = visualize_attitude_comparison(meshFile, options)
         norm(meshToBody.'*meshToBody-eye(3),'fro')<1e-8 && det(meshToBody)>0, ...
         'MeshToBody must be a proper rotation from CAD axes to body axes.');
     assert(all(isnan(options.MeshOrigin)) || all(isfinite(options.MeshOrigin)), ...
-        'MeshOrigin must have three finite STL coordinates.');
+        'MeshOrigin must have three finite 3MF coordinates.');
     mesh = satelliteMesh(meshFile,meshToBody,options.MeshOrigin);
 
     [~,design,tuned] = outer_pd_gains('LQI',6,'Balanced');
@@ -84,7 +84,7 @@ function fig = visualize_attitude_comparison(meshFile, options)
     speed = uidropdown(controls,'Items',{'1x','5x','10x','20x'}, ...
         'ItemsData',[1 5 10 20],'Value',10,'ValueChangedFcn',@resetClock);
     speed.Layout.Row = 2; speed.Layout.Column = 3;
-    loadButton = uibutton(controls,'Text','Load STL','ButtonPushedFcn',@chooseMesh);
+    loadButton = uibutton(controls,'Text','Load 3MF','ButtonPushedFcn',@chooseMesh);
     loadButton.Layout.Row = 2; loadButton.Layout.Column = 4;
 
     playback = timer('Name','Satellite attitude playback','ExecutionMode','fixedRate', ...
@@ -163,13 +163,13 @@ function fig = visualize_attitude_comparison(meshFile, options)
 
     function chooseMesh(~,~)
         pausePlayback();
-        [name,folder] = uigetfile('*.stl','Select a satellite STL');
+        [name,folder] = uigetfile('*.3mf','Select a satellite 3MF');
         if isequal(name,0), return; end
         try
             newMesh = satelliteMesh(string(fullfile(folder,name)),meshToBody,options.MeshOrigin);
             displayMesh(newMesh);
         catch exception
-            uialert(fig,exception.message,'Could not load STL');
+            uialert(fig,exception.message,'Could not load 3MF');
         end
     end
 
@@ -267,16 +267,14 @@ function mesh = satelliteMesh(filename,meshToBody,origin)
         return
     end
     [~,name,ext] = fileparts(filename);
-    assert(strcmpi(ext,'.stl') && isfile(filename),'Select an existing STL file exported from Fusion.');
-    triangles = stlread(filename);
-    vertices = triangles.Points;
-    assert(~isempty(triangles.ConnectivityList) && all(isfinite(vertices(:))), ...
-        'The STL does not contain a finite triangle mesh.');
+    assert(strcmpi(ext,'.3mf') && isfile(filename),'Select an existing 3MF file exported from Fusion.');
+    [vertices,faces] = read3mfMesh(filename);
+    assert(~isempty(faces) && all(isfinite(vertices(:))), ...
+        'The 3MF does not contain a finite triangle mesh.');
     if all(isnan(origin)), origin = (min(vertices)+max(vertices))/2; end
     vertices = (vertices-origin)*meshToBody.';
     radius = max(vecnorm(vertices,2,2));
-    assert(isfinite(radius) && radius>0,'The STL mesh has no extent around the chosen origin.');
-    faces = triangles.ConnectivityList;
+    assert(isfinite(radius) && radius>0,'The 3MF mesh has no extent around the chosen origin.');
     mesh = struct('Faces',faces,'Vertices',0.93*vertices/radius, ...
         'Colors',repmat([0.42 0.54 0.65],size(faces,1),1),'Label',name+ext);
 end
