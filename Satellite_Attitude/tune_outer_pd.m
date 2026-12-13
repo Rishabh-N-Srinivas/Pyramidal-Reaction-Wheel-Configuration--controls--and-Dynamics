@@ -2,19 +2,12 @@ function result = tune_outer_pd(cfg)
 % TUNE_OUTER_PD
 %
 % Tune the spacecraft's outer PD controller for:
-%   1. Fast attitude settling
+%   1. Fast maneuver completion after pointing and wheel spin-down
 %   2. Low motor-terminal energy draw
 %
-% This version DOES NOT penalize or constrain:
-%   - actual wheel speed
-%   - spacecraft angular velocity
-%
-% It still reports peak wheel speed and final body rate.
-%
-% It retains:
-%   - attitude-error settling requirement
-%   - momentum-conservation check
-%   - quaternion-norm check
+% Candidates must hold pointing and bring all four wheels within the
+% configured stop band while passing the physics checks. Both pointing
+% settlement and maneuver completion are reported.
 %
 % The inner motor controller and outer torque limit remain fixed.
 %
@@ -22,11 +15,15 @@ function result = tune_outer_pd(cfg)
 %
 %   result = tune_outer_pd;
 %
-% Or use an existing configuration:
+% Or select a wheel controller, voltage, and profile:
 %
-%   cfg = attitude_setup();
-%   % Change motor-controller gains if desired...
+%   cfg = attitude_setup('LQI','attitude_step',12,'Fast');
 %   result = tune_outer_pd(cfg);
+%   % When result.BestConfig is populated:
+%   replay = test_attitude_simple(result.BestConfig);
+%
+% The supplied configuration selects the inner motor and gains for every
+% trial. The search changes only the outer Kp and Kd.
 %
 % Requirements:
 %   MATLAB, Simulink, and Control System Toolbox.
@@ -42,9 +39,6 @@ end
 %
 % Edit this section to change the tuning study.
 
-% Select the inner motor controller.
-motorController = 'PID';        % 'PID', 'LQR', or 'LQI'
-
 % Desired rotation vector, degrees.
 % [90;90;90] means 155.9 degrees about the [1;1;1] direction.
 maneuver_deg = [90; 90; 90];
@@ -52,7 +46,7 @@ maneuver_deg = [90; 90; 90];
 % Total simulation time, including time before the command.
 simulationTime = 300;           % seconds
 
-% Attitude-only settling requirement.
+% Pointing tolerance and hold before spin-down.
 angleTolerance_deg = 0.20;
 holdTime_s = 2;
 
@@ -90,9 +84,16 @@ assert(timeWeight >= 0 && energyWeight >= 0 && ...
 
 cfg.AttitudeStopTime = simulationTime;
 cfg.TargetRotation_deg = maneuver_deg;
+cfg.metrics.AttitudeAbsBand_deg = angleTolerance_deg;
+cfg.metrics.SettlingFraction = 0;
+cfg.metrics.AttitudeHold_s = holdTime_s;
 
-[cfg,P,Outer] = attitude_setup( ...
-    motorController, 'attitude_step', cfg);
+[cfg,P,Outer] = attitude_setup(cfg.ControllerName,'attitude_step',cfg);
+motorController = cfg.ControllerName;
+gainSource = 'Custom configuration';
+if isfield(cfg.gainSource,motorController)
+    gainSource = cfg.gainSource.(motorController);
+end
 
 load_system(cfg.modelFile);
 
@@ -138,6 +139,9 @@ history = struct( ...
     'Kp',{}, ...
     'Kd',{}, ...
     'SettlingTime_s',{}, ...
+    'PointingSettled_s',{}, ...
+    'ManeuverCompletion_s',{}, ...
+    'FinalMaxWheelSpeed_rpm',{}, ...
     'FinalError_deg',{}, ...
     'FinalRate_deg_s',{}, ...
     'Energy_J',{}, ...
@@ -149,7 +153,8 @@ history = struct( ...
     'Score',{});
 
 fprintf('\n--- Outer PD tuning ---\n');
-fprintf('Inner motor controller: %s\n',motorController);
+fprintf('Inner motor controller: %s, %s\n',motorController,cfg.motorName);
+fprintf('Inner gains: %s\n',gainSource);
 fprintf('Rotation vector: [%g %g %g] deg\n',maneuver_deg);
 fprintf('Fixed torque limits: [%g %g %g] N*m\n',Outer.torqueMax);
 fprintf('Energy window: %.2f to %.2f s\n', ...
@@ -167,9 +172,9 @@ energyScale = max(baseline.Energy_J,1e-9);
 baseline.Score = scoreCandidate(baseline);
 history(end+1) = baseline;
 
-fprintf(['Baseline: Kp=%.4g | Kd=%.4g | settle=%.3g s | ' ...
+fprintf(['Baseline: Kp=%.4g | Kd=%.4g | pointing=%.3g s | complete=%.3g s | ' ...
          'energy=%.4g J | feasible=%d\n'], ...
-    Kp0,Kd0,baseline.SettlingTime_s, ...
+    Kp0,Kd0,baseline.PointingSettled_s,baseline.ManeuverCompletion_s, ...
     baseline.Energy_J,baseline.Feasible);
 
 %% 8. Try random candidates
@@ -210,9 +215,13 @@ candidateTable = struct2table(history);
 result.Candidates = candidateTable;
 result.Baseline = baseline;
 result.MotorController = motorController;
+result.MotorVoltage_V = cfg.Vmax;
+result.MotorGainSource = gainSource;
+result.InnerGains = cfg.gains.(motorController);
 result.Maneuver_deg = maneuver_deg;
 result.FixedTorqueMax = Outer.torqueMax;
 result.Config = cfg;
+result.BestConfig = [];
 
 feasibleRows = find(candidateTable.Feasible);
 
@@ -220,7 +229,7 @@ if isempty(feasibleRows)
 
     result.Best = table();
 
-    warning(['No tested candidate met the attitude-settling and physics ' ...
+    warning(['No tested candidate met the maneuver-completion and physics ' ...
              'requirements. Inspect result.Candidates; no best gain ' ...
              'set has been selected.']);
 
@@ -234,9 +243,12 @@ else
     fprintf('\nBest feasible candidate found:\n');
     disp(result.Best);
 
-    fprintf('\nApply the gains with:\n');
-    fprintf('cfg.Outer.Kp = %.12g*eye(3);\n',result.Best.Kp);
-    fprintf('cfg.Outer.Kd = %.12g*eye(3);\n',result.Best.Kd);
+    result.BestConfig = cfg;
+    result.BestConfig.Outer.Kp = result.Best.Kp*eye(3);
+    result.BestConfig.Outer.Kd = result.Best.Kd*eye(3);
+    result.BestConfig.controllersToTest = {motorController};
+    result.BestConfig.AttitudeCases_deg = maneuver_deg.';
+    fprintf('\nReplay this design with test_attitude_simple(result.BestConfig).\n');
 
 end
 
@@ -279,10 +291,10 @@ fprintf('\nAll candidates: result.Candidates\n');
         history(end+1) = candidate;
         score = candidate.Score;
 
-        fprintf(['Kp=%.4g | Kd=%.4g | settle=%.3g s | ' ...
+        fprintf(['Kp=%.4g | Kd=%.4g | pointing=%.3g s | complete=%.3g s | ' ...
                  'energy=%.4g J | peak wheel=%.0f rpm | ' ...
                  'final rate=%.4g deg/s | feasible=%d\n'], ...
-            Kp,Kd,candidate.SettlingTime_s,candidate.Energy_J, ...
+            Kp,Kd,candidate.PointingSettled_s,candidate.ManeuverCompletion_s,candidate.Energy_J, ...
             candidate.PeakWheelSpeed_rpm,candidate.FinalRate_deg_s, ...
             candidate.Feasible);
 
@@ -361,14 +373,15 @@ fprintf('\nAll candidates: result.Candidates\n');
         after = t >= cfg.StepTime;
         timeAfter = t(after)-cfg.StepTime;
 
-        % Only attitude error is used for settling.
-        inside = error_deg(after) <= angleTolerance_deg;
-
-        settling = settlingTime(timeAfter,inside,holdTime_s);
+        % Keep the original angle-only field for comparing earlier studies.
+        settling = settlingTime(timeAfter,error_deg(after)<=angleTolerance_deg,holdTime_s);
 
         %% Calculate reported quantities
 
         rate_deg_s = vecnorm(rate,2,2)*180/pi;
+        spinDownTime = attitude_spin_down_time(logs);
+        [pointing,completion,finalWheel] = attitude_maneuver_metrics( ...
+            t,error_deg,rate_deg_s,wheel,spinDownTime,cfg);
 
         energyDrawn = sum(energyEnd-energyStart);
 
@@ -407,11 +420,9 @@ fprintf('\nAll candidates: result.Candidates\n');
         quaternionError = max(abs(qLength-1));
 
         %% Candidate feasibility
-        %
-        % Wheel speed and body rate are NOT included here.
 
         feasible = ...
-            isfinite(settling) && ...
+            isfinite(completion) && ...
             relativeMomentumError <= maxMomentumRelative && ...
             quaternionError <= maxQuaternionNormError;
 
@@ -419,6 +430,9 @@ fprintf('\nAll candidates: result.Candidates\n');
             'Kp',Kp, ...
             'Kd',Kd, ...
             'SettlingTime_s',settling, ...
+            'PointingSettled_s',pointing, ...
+            'ManeuverCompletion_s',completion, ...
+            'FinalMaxWheelSpeed_rpm',finalWheel, ...
             'FinalError_deg',error_deg(end), ...
             'FinalRate_deg_s',rate_deg_s(end), ...
             'Energy_J',energyDrawn, ...
@@ -442,7 +456,7 @@ fprintf('\nAll candidates: result.Candidates\n');
             availableTime = cfg.StopTime-cfg.StepTime;
 
             rawScore = ...
-                timeWeight*(candidate.SettlingTime_s/availableTime) + ...
+                timeWeight*(candidate.ManeuverCompletion_s/availableTime) + ...
                 energyWeight*(candidate.Energy_J/energyScale);
 
             % Map all feasible scores to [0,1).
@@ -452,18 +466,19 @@ fprintf('\nAll candidates: result.Candidates\n');
 
         else
 
-            % Infeasible scores are greater than 1.
-            %
-            % No body-rate or wheel-speed term is included.
-            anglePenalty = ...
-                candidate.FinalError_deg/angleTolerance_deg;
+            % Infeasible scores are greater than 1. Guide the search
+            % toward meeting each of the completion conditions.
+            bandRatios = [candidate.FinalError_deg/angleTolerance_deg, ...
+                candidate.FinalRate_deg_s/cfg.metrics.BodyRateBand_deg_s, ...
+                candidate.FinalMaxWheelSpeed_rpm/cfg.spinDown.WheelSpeedBand_rpm];
+            completionPenalty = sum(max(bandRatios-1,0));
 
             physicsPenalty = ...
                 double(candidate.MomentumRelative > maxMomentumRelative) + ...
                 double(candidate.QuaternionNormError > maxQuaternionNormError);
 
             score = 1 ...
-                + (2/pi)*atan(anglePenalty + physicsPenalty);
+                + (2/pi)*atan(1 + completionPenalty + physicsPenalty);
 
         end
 

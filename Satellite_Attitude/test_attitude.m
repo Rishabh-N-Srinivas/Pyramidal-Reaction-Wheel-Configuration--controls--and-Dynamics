@@ -65,6 +65,7 @@ function results = test_attitude(engine,cfg)
             else
                 r = referenceSimulation(runCfg);
             end
+            r.spin_down_active = r.time>=r.spin_down_time;
             r.Controller = controller;
             r.Case = caseName;
             r.Engine = engine;
@@ -77,9 +78,11 @@ function results = test_attitude(engine,cfg)
                     'SettlingTime_s','Overshoot_pct','DrawnEnergy_J'}));
             else
                 [a,m] = attitudeMetrics(r,runCfg,checks);
+                r.PointingSettled_s = a.PointingSettled_s;
+                r.ManeuverCompletion_s = a.ManeuverCompletion_s;
                 attitudeRows{end+1} = a; motorRows{end+1} = m; %#ok<AGROW>
-                disp(a(:,{'Controller','Case','RiseTime_s','SettlingTime_s', ...
-                    'Overshoot_pct','TotalDrawnEnergy_J','MeetsGoals'}));
+                disp(a(:,{'Controller','Case','PointingSettled_s','ManeuverCompletion_s', ...
+                    'FinalMaxWheelSpeed_rpm','TotalDrawnEnergy_J','MeetsGoals'}));
             end
             if ~checks.PhysicsOK
                 warning('Attitude:PhysicsCheck', ...
@@ -135,6 +138,7 @@ function r = readModelOutput(out,cfg)
     end
     t = unique(t(t>=0 & t<=cfg.StopTime));
     r.time = t;
+    r.spin_down_time = attitude_spin_down_time(out.logsout);
     for k=1:numel(names)
         method = 'linear';
         if strcmp(names{k},'q_ref') || ...
@@ -296,13 +300,14 @@ function [a,m] = attitudeMetrics(r,cfg,c)
     select = r.time>=cfg.StepTime;
     t = r.time(select)-cfg.StepTime;
     bodyRate = vecnorm(r.body_rate(select,:),2,2)*180/pi;
-    band = max(cfg.metrics.AttitudeAbsBand_deg, ...
-        cfg.metrics.SettlingFraction*norm(cfg.TargetRotation_deg));
+    band = cfg.spinDown.PointingAngleBand_deg;
     s = stepMetrics(t,projection(select),0,norm(cfg.TargetRotation_deg), ...
         band,cfg.metrics.AttitudeHold_s);
     % Settling requires both FULL quaternion pointing error and low body rate.
     good = angleError(select)<=band & bodyRate<=cfg.metrics.BodyRateBand_deg_s;
     s.SettlingTime_s = settlingTime(t,good,cfg.metrics.AttitudeHold_s);
+    [pointing,completion,finalWheel] = attitude_maneuver_metrics(r.time,angleError, ...
+        vecnorm(r.body_rate,2,2)*180/pi,r.wheel_speed,r.spin_down_time,cfg);
     tail = t>=t(end)-cfg.metrics.AttitudeTail_s;
     errorAfter = angleError(select);
     energy = r.total_drawn_energy(select)-r.total_drawn_energy(find(select,1));
@@ -310,19 +315,23 @@ function [a,m] = attitudeMetrics(r,cfg,c)
     refLimit = timeMean(t,double(any(abs(r.wheel_reference(select,:))>= ...
         cfg.referenceSpeedLimit*(1-1e-5),2)))*100;
     meets = c.PhysicsOK && c.ControllerLawChecked && ...
-        isfinite(s.SettlingTime_s) && s.SettlingTime_s<=cfg.goals.AttitudeSettling_s && ...
+        isfinite(completion) && completion<=cfg.goals.AttitudeSettling_s && ...
         s.Overshoot_pct<=cfg.goals.AttitudeOvershoot_pct && ...
         max(errorAfter(tail))<=cfg.goals.AttitudeTailError_deg && refLimit<0.01;
+    energyToComplete = interp1(t,energy,completion);
     a = table(string(r.Controller),string(r.Case),string(r.Engine), ...
         string(sourceLabel(cfg,r.Controller)),cfg.TargetRotation_deg(1), ...
         cfg.TargetRotation_deg(2),cfg.TargetRotation_deg(3),s.RiseTime_s, ...
-        s.SettlingTime_s,s.Overshoot_pct,errorAfter(end),max(errorAfter(tail)), ...
+        s.SettlingTime_s,pointing,completion,finalWheel,energyToComplete, ...
+        s.Overshoot_pct,errorAfter(end),max(errorAfter(tail)), ...
         max(crossAxis(select)),max(bodyRate),energy(end), ...
         trapz(t,sum(r.power(select,:),2)),max(power),timeMean(t,power), ...
         c.MaxMomentumResidual_Nms,c.RelativeMomentumResidual, ...
         c.MaxQuaternionNormError,c.ControllerLawError_V,refLimit,meets, ...
         'VariableNames',{'Controller','Case','Engine','GainSource','CommandX_deg', ...
-        'CommandY_deg','CommandZ_deg','RiseTime_s','SettlingTime_s','Overshoot_pct', ...
+        'CommandY_deg','CommandZ_deg','RiseTime_s','SettlingTime_s', ...
+        'PointingSettled_s','ManeuverCompletion_s','FinalMaxWheelSpeed_rpm', ...
+        'EnergyToComplete_J','Overshoot_pct', ...
         'FinalAttitudeError_deg','TailMaxAttitudeError_deg','PeakCrossAxisAngle_deg', ...
         'PeakBodyRate_deg_s','TotalDrawnEnergy_J','NetTerminalEnergy_J', ...
         'PeakTotalDrawnPower_W','MeanTotalDrawnPower_W','MaxMomentumResidual_Nms', ...
@@ -339,12 +348,13 @@ function [a,m] = attitudeMetrics(r,cfg,c)
             max(abs(r.wheel_speed(select,j))),max(abs(r.current(select,j))), ...
             max(abs(r.voltage(select,j))),max(r.drawn_power(select,j)), ...
             timeMean(t,r.drawn_power(select,j)),e(end),trapz(t,r.power(select,j)), ...
-            energyToSettle,100*timeMean(t,double(abs(r.voltage(select,j))>=cfg.Vmax*(1-1e-5))), ...
+            energyToSettle,interp1(t,e,completion), ...
+            100*timeMean(t,double(abs(r.voltage(select,j))>=cfg.Vmax*(1-1e-5))), ...
             'VariableNames',{'Controller','Case','Engine','Wheel', ...
             'TrackingRMSE_rad_s','TrackingIAE_rad','TailMeanTrackingError_rad_s', ...
             'PeakAbsSpeed_rad_s','PeakAbsCurrent_A','PeakAbsVoltage_V', ...
             'PeakDrawnPower_W','MeanDrawnPower_W','DrawnEnergy_J','NetTerminalEnergy_J', ...
-            'EnergyToAttitudeSettle_J','VoltageSaturationDuty_pct'});
+            'EnergyToAttitudeSettle_J','EnergyToComplete_J','VoltageSaturationDuty_pct'});
         m = appendRow(m,row);
     end
 end
@@ -382,21 +392,27 @@ function r = referenceSimulation(cfg)
     x0 = [cfg.initial.q/norm(cfg.initial.q);cfg.initial.bodyRate; ...
         cfg.initial.motor(2,:)';cfg.initial.motor(3,:)';zeros(20,1)];
     options = odeset('RelTol',cfg.RelTol,'AbsTol',cfg.AbsTol,'MaxStep',cfg.MaxStep);
-    edges = [0 cfg.StepTime cfg.StopTime]; t=[]; X=[];
-    for k=1:2
-        after = k==2;
-        solution = ode15s(@(time,state) referenceRHS(time,state,cfg,idx,after), ...
-            edges(k:k+1),x0,options);
-        regular = linspace(edges(k),edges(k+1), ...
-            max(2,ceil((edges(k+1)-edges(k))/0.02)+1));
-        samples = unique([solution.x,regular, ...
-            edges(k+1)-min(cfg.metrics.WheelTail_s,(edges(k+1)-edges(k))/2), ...
-            edges(k+1)-min(cfg.metrics.AttitudeTail_s,(edges(k+1)-edges(k))/2)]);
-        states = deval(solution,samples)';
-        if k>1, samples=samples(2:end); states=states(2:end,:); end
-        t=[t;samples(:)]; X=[X;states]; %#ok<AGROW>
-        x0=solution.y(:,end);
+    pre = ode15s(@(time,state) referenceRHS(time,state,cfg,idx,false,false), ...
+        [0 cfg.StepTime],x0,options);
+    step = ode15s(@(time,state) referenceRHS(time,state,cfg,idx,true,false), ...
+        [cfg.StepTime cfg.StopTime],pre.y(:,end),options);
+    % Replay from the sampled pointing transition with spin-down enabled.
+    spinDownTime = referenceSpinDownTime(step,cfg,idx);
+    stop = min(spinDownTime,cfg.StopTime);
+    [tPre,xPre] = referenceSamples(pre,0,cfg.StepTime,cfg);
+    [tStep,xStep] = referenceSamples(step,cfg.StepTime,stop,cfg);
+    t = [tPre;tStep(2:end)];
+    X = [xPre;xStep(2:end,:)];
+
+    if spinDownTime<cfg.StopTime
+        down = ode15s(@(time,state) referenceRHS(time,state,cfg,idx,true,true), ...
+            [stop cfg.StopTime],xStep(end,:)',options);
+        [tDown,xDown] = referenceSamples(down,stop,cfg.StopTime,cfg);
+        t = [t;tDown(2:end)];
+        X = [X;xDown(2:end,:)];
     end
+
+    r.spin_down_time=spinDownTime;
     r.time=t; r.q=X(:,idx.q); r.body_rate=X(:,idx.body);
     r.wheel_speed=X(:,idx.wheel); r.current=X(:,idx.current);
     r.pid_integral_voltage=X(:,idx.pidI); r.pid_filtered_speed=X(:,idx.filter);
@@ -412,7 +428,35 @@ function r = referenceSimulation(cfg)
     end
 end
 
-function dx = referenceRHS(~,x,cfg,idx,after)
+function trigger = referenceSpinDownTime(solution,cfg,idx)
+    trigger = Inf;
+    if ~cfg.UseAttitude, return; end
+    period = cfg.spinDown.SampleTime_s;
+    ticks = (ceil(cfg.StepTime/period):floor(cfg.StopTime/period))*period;
+    if isempty(ticks), return; end
+    states = deval(solution,ticks);
+    insideSince = -1;
+    active = false;
+    for k=1:numel(ticks)
+        [insideSince,active] = attitude_spin_down_step(ticks(k),states(idx.q,k), ...
+            cfg.qTarget,states(idx.body,k),cfg.spinDown.PointingSettings,insideSince,active);
+        if active
+            trigger = ticks(k);
+            return
+        end
+    end
+end
+
+function [t,X] = referenceSamples(solution,start,stop,cfg)
+    regular = linspace(start,stop,max(2,ceil((stop-start)/0.02)+1));
+    solverTimes = solution.x(solution.x>start & solution.x<stop);
+    boundaries = cfg.StopTime-[cfg.metrics.WheelTail_s cfg.metrics.AttitudeTail_s];
+    boundaries = boundaries(boundaries>start & boundaries<stop);
+    t = unique([regular,solverTimes,boundaries])';
+    X = deval(solution,t)';
+end
+
+function dx = referenceRHS(~,x,cfg,idx,after,spinDown)
     [ref,qref]=references(x,cfg,idx,after);
     w=x(idx.wheel); i=x(idx.current);
     [raw,v,rawPID,rawLQI]=innerControllers(ref,w,i,x(idx.pidI), ...
@@ -420,6 +464,9 @@ function dx = referenceRHS(~,x,cfg,idx,after)
     [qd,bd,alpha]=attitude_dynamics(x(idx.q),x(idx.body),w,i,cfg.tauExternal,cfg.P);
     torque=outerTorque(qref,x(idx.q),x(idx.body),cfg.Outer);
     rd=(-cfg.P.Gpinv*torque)./cfg.P.Jwheel;
+    if spinDown
+        rd = rd+cfg.spinDown.ReferenceDecay*x(idx.ref);
+    end
     rd((x(idx.ref)>=cfg.referenceSpeedLimit & rd>0) | ...
         (x(idx.ref)<=-cfg.referenceSpeedLimit & rd<0))=0;
     g=cfg.gains.PID; h=cfg.gains.LQI;
@@ -468,7 +515,7 @@ end
 
 %% Tables and plots
 function trace = traceTable(r)
-    trace=table(r.time,'VariableNames',{'Time_s'});
+    trace=table(r.time,r.spin_down_active,'VariableNames',{'Time_s','SpinDownActive'});
     for j=1:4
         trace.(sprintf('Q%d',j-1))=r.q(:,j);
         trace.(sprintf('Qref%d',j-1))=r.q_ref(:,j);
@@ -533,14 +580,15 @@ function plotResults(results,cfg)
         if ~cfg.ShowSummaryFigures, close(fig); end
     end
     if ~isempty(results.AttitudeMetrics)
-        fig=figure('Name','Energy and settling comparison','Visible',visible);
+        fig=figure('Name','Energy and maneuver completion','Visible',visible);
         a=results.AttitudeMetrics;
-        good=isfinite(a.SettlingTime_s);
-        scatter(a.TotalDrawnEnergy_J(good),a.SettlingTime_s(good),40,'filled');
-        grid on; xlabel('Drawn motor-terminal energy (J)'); ylabel('Attitude settling time (s)');
+        good=isfinite(a.ManeuverCompletion_s);
+        scatter(a.EnergyToComplete_J(good),a.ManeuverCompletion_s(good),40,'filled');
+        grid on; xlabel('Drawn motor-terminal energy to completion (J)');
+        ylabel('Maneuver completion time (s)');
         labels=a.Controller(good)+" / "+a.Case(good);
-        text(a.TotalDrawnEnergy_J(good),a.SettlingTime_s(good),labels,'FontSize',8);
-        savePlot(fig,results.Folder,'energy_vs_settling');
+        text(a.EnergyToComplete_J(good),a.ManeuverCompletion_s(good),labels,'FontSize',8);
+        savePlot(fig,results.Folder,'energy_vs_maneuver_completion');
         if ~cfg.ShowSummaryFigures, close(fig); end
     end
     if cfg.SaveMotorPlots && ~isempty(results.Folder)

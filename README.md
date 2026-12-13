@@ -146,6 +146,10 @@ results = test_attitude('simulink',cfg);
 
 The standalone PID metrics script and LQR/LQI setup scripts use the same catalog. Set `motorVoltage` and `gainProfile` in the MATLAB workspace before running a script to select another design. Each spacecraft run records the source workbook, profile, and trial for its gains.
 
+Use `result = tune_outer_pd(cfg);` to tune the spacecraft's outer PD gains with the motor, controller, and profile in `cfg`. When a feasible design is found, `result.BestConfig` contains its gains and tuning maneuver for replay with `test_attitude_simple`.
+
+For an attitude step, `PointingSettled_s` records when pointing error and body rate first satisfy the pointing hold. The PD controller then holds the target while the four wheel references spin down. `ManeuverCompletion_s` is the elapsed time from the command until pointing and all four measured wheel speeds satisfy their limits for the final hold. By default the wheel limit is 1 rpm and the final hold is 1 s. Change them through `cfg.spinDown.WheelSpeedBand_rpm` and `cfg.spinDown.HoldTime_s`. The completion time is `NaN` if the run ends without meeting both conditions.
+
 ## Current scope and limitations
 
 This is a developing simulation and learning project. Results depend on the motor parameters, spacecraft inertia, wheel-axis geometry, controller gains, solver settings, and test conditions used. Confirm geometry and inertia assumptions against their original sources before drawing design conclusions.

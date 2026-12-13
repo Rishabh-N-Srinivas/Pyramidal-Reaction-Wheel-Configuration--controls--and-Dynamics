@@ -108,7 +108,7 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg,gainProf
         cfg.tauExternal = zeros(3,1); % no orbit/environment torques in this stage
         cfg.StepTime = 1;
         cfg.WheelStopTime = 4;
-        cfg.AttitudeStopTime = 120;
+        cfg.AttitudeStopTime = 150;
         cfg.WheelStepReference = cfg.nominalSpeed*ones(4,1);
         cfg.TargetRotation_deg = [10;0;0]; % rotation vector from INITIAL attitude
         cfg.AttitudeCases_deg = [10 0 0;0 10 0;0 0 10]; % one maneuver per row
@@ -184,6 +184,32 @@ function [cfg,P,Outer] = attitude_setup(controllerName,scenarioName,cfg,gainProf
 
     P = cfg.P;
     Outer = cfg.Outer;
+    cfg = setupSpinDown(cfg,P);
+end
+
+function cfg = setupSpinDown(cfg,P)
+    if ~isfield(cfg,'spinDown'), cfg.spinDown = struct; end
+    defaults = struct('WheelSpeedBand_rpm',1,'HoldTime_s',1, ...
+        'TimeConstant_s',2,'SampleTime_s',0.05);
+    for name = fieldnames(defaults)'
+        key = name{1};
+        if ~isfield(cfg.spinDown,key), cfg.spinDown.(key) = defaults.(key); end
+        validateattributes(cfg.spinDown.(key),{'numeric'}, ...
+            {'real','finite','scalar','positive'},mfilename,['cfg.spinDown.' key]);
+    end
+
+    angleBand = max(cfg.metrics.AttitudeAbsBand_deg, ...
+        cfg.metrics.SettlingFraction*norm(cfg.TargetRotation_deg));
+    cfg.spinDown.PointingAngleBand_deg = angleBand;
+    cfg.spinDown.PointingSettings = [cfg.StepTime;cfg.UseAttitude; ...
+        cosd(min(angleBand,180)/2);cfg.metrics.BodyRateBand_deg_s*pi/180; ...
+        cfg.metrics.AttitudeHold_s];
+
+    % J maps wheel speed to shaft momentum. The null-space component of
+    % shaft momentum makes no contribution to spacecraft angular momentum.
+    J = diag(P.Jwheel);
+    nullProjector = eye(4)-P.Gpinv*P.G;
+    cfg.spinDown.ReferenceDecay = -(J\(nullProjector*J))/cfg.spinDown.TimeConstant_s;
 end
 
 function cfg = loadSavedDesigns(cfg)

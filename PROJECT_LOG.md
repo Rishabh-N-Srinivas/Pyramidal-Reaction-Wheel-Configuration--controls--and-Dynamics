@@ -54,11 +54,11 @@ I traced the command from quaternion error through the outer PD controller to th
 
 ### Dec 3 · Saving a spacecraft-level controller comparison
 
-The three-controller Simulink run is recorded under `20261203_142057_643_simulink`. The comparison suite pairs a simultaneous four-wheel speed step with separate 10° attitude steps about X, Y, and Z, for 12 controller–case combinations. The wheel step measures how well each motor tracks. The attitude cases measure how quickly the body points and how much energy all four motors draw during that maneuver. The setup defaults to baseline inner-loop gains, with separate switches for loading tuned gains. The saved run configuration identifies which gains produced a given trace. *`Reaction_Wheel_Project_README.md`, `Satellite_Attitude/test_attitude.m`, and the timestamped results folder.*
+The three-controller Simulink run is recorded under `20261203_142057_643_simulink`. The comparison suite pairs a simultaneous four-wheel speed step with separate 10° attitude steps about X, Y, and Z, for 12 controller–case combinations. The wheel step measures how well each motor tracks. The attitude cases measure how quickly the body points and how much energy all four motors draw during that maneuver. That run used its baseline inner-loop gains. A later check found that Simulink interpolated the commands from startup, so those saved responses reflect a ramp to the target. The current setup holds the initial commands until the scheduled step. The saved run configuration identifies which gains produced a given trace. *`Reaction_Wheel_Project_README.md`, `Satellite_Attitude/test_attitude.m`, and the timestamped results folder.*
 
 ### Dec 3 · Revising the outer PD tuning objective
 
-I removed the explicit wheel-speed and body-rate penalties to focus the search on time to point and motor energy drawn during a slew. The revised tuner still reports peak wheel speed and final body rate. It defines settling as attitude error staying within 0.20° for two seconds. For replay, the workflow takes the selected `Kp` and `Kd` from `result.Best`, applies each gain on all three body axes, and passes the resulting run to `visualize_attitude_orbit.m`. The selected gain pair and its attitude-error trace are still open results. *“Reaction Wheel Dynamics Learning.” The search settings appear in section 10 below.*
+I removed the explicit wheel-speed and body-rate penalties to focus the search on time to point and motor energy drawn during a slew. The revised tuner still reports peak wheel speed and final body rate. It defines settling as attitude error staying within 0.20° for two seconds. For replay, the workflow takes the selected `Kp` and `Kd` from `result.Best`, applies each gain on all three body axes, and passes the resulting run to `visualize_attitude_orbit.m`. The selection and replay were the next checks. Section 10 records the later verification. *“Reaction Wheel Dynamics Learning.” The search settings appear in section 10 below.*
 
 ### Dec 4–5 · Separating the simulation record from its GitHub figures
 
@@ -67,6 +67,28 @@ GitHub rejected my push because `all_results.mat` from the December 3 run was 11
 ### Dec 5 · Documenting the path from motor model to attitude control
 
 I put the motor derivation, controller tuning, CAD geometry, allocation, and attitude loop into one project log. The motor-class excerpt and the labeled wheel-axis diagram are in `docs/images/`. I still want a CAD view showing which plane defines the shaft angle, Simulink screenshots showing the feedback and voltage-limit paths, and a tuned attitude-error trace showing when the body enters the settling band. The handwritten derivation and open-loop MATLAB output table also have places in the technical sections below.
+
+### Dec 12 · Tuning both motor variants
+
+I reran PID, LQR, and LQI at 3,000 rpm from rest for the 6 V and 12 V motors. PID starts with PI and filtered-PID designs from the motor model. LQR searches speed and current weights, and LQI also varies the integrated-error weight and anti-windup rate. Each search evaluates candidates with the matching supply limits and reports Energy, Balanced, and Fast profiles. Each tuner keeps results in MATLAB until I call its save function, which writes a workbook for each motor. [Dual-voltage tuning results](Results/Tuning/)
+
+I combined the six workbooks with the untuned motor report. The selected Balanced profiles cut settling time by 71–75% and drew 44–69% more energy over the three-second window. PID settled fastest among those profiles at both voltages, and LQI drew the least energy among them. The comparison includes eight charts and shows the basis for each untuned value. [Controller tuning comparison](Results/Tuning/Controller%20Tuning%20Comparison.xlsx)
+
+### Dec 12 · Sharing the tuned wheel gains
+
+I collected the 18 gain sets in one MATLAB catalog. The spacecraft and standalone motor setups now use the same data, with 6 V Balanced as the default. A fresh configuration selects the physical motor, supply limits, and inner gains together. I checked all 18 sets against the workbooks and ran the standalone wheel models and short spacecraft maneuvers at both voltages. [Gain catalog](Satellite_Attitude/reaction_wheel_gains.m) · [Spacecraft setup](Satellite_Attitude/attitude_setup.m)
+
+### Dec 13 · Recording the outer PD tune and replay
+
+I updated the outer tuner to read the inner controller choice from the spacecraft configuration. Each search holds the motor, voltage, and gain profile fixed while varying the outer $K_p$ and $K_d$. The result records the inner gains and their source, and `BestConfig` carries the selected outer gains and maneuver into replay. I verified the workflow with 41 Simulink trials and a replay using the 12 V LQI Fast profile. Section 10 records the gains and test conditions. [Outer PD tuner](Satellite_Attitude/tune_outer_pd.m)
+
+### Dec 13 · Timing the maneuver through wheel spin-down
+
+I went back to the November 26 question about what happens after the spacecraft points at its target. I added a spin-down phase to the Simulink model and the MATLAB reference simulation. The attitude tests now record when pointing settles and when the entire maneuver finishes. I extended the default attitude test from 120 s to 150 s to give the wheels time to slow down. Section 9 explains how spin-down fits into the attitude loop. [Spacecraft setup](Satellite_Attitude/attitude_setup.m) · [Detailed attitude test](Satellite_Attitude/test_attitude.m)
+
+### Dec 13 · Saving the 6 V diagonal replay and building the viewer
+
+I reran the diagonal maneuver with the 6 V LQI Balanced wheel gains and saved the tuning trials, replay measurements, and plots in `Results/Satellite Attitude Results`. I saved the selected outer PD gains in a callable catalog so another script can reproduce the run. I also replaced the earlier orbit script with a MATLAB viewer for comparing the baseline and tuned attitude histories on the same clock. [Saved results](Results/Satellite%20Attitude%20Results/) · [Outer PD gain catalog](Satellite_Attitude/outer_pd_gains.m) · [Side-by-side viewer](Satellite_Attitude/visualize_attitude_comparison.m)
 
 ## 1. Deriving the motor transfer function
 
@@ -134,7 +156,7 @@ I evaluated candidate settings by running the voltage-limited Simulink models on
 
 ## 5. Comparing the starting response with the tuned response
 
-For the tuning comparison, my baseline was the wheel running with its original feedback gains. This let me compare the same speed command before and after tuning. In the saved PID run, the balanced tune reached 90% speed in about the same time as the baseline, but it overshot much less and settled about four times sooner. The energy-focused tune took longer to rise and used about half the baseline energy over the same three-second window. [Saved PID comparison](Motor%20Tuning/PID%20tuning/motor_tuning_comparison.csv)
+For the November PID comparison, my baseline was the wheel running with its original feedback gains. This let me compare the same speed command before and after tuning. In that run, the Balanced tune reached 90% speed in about the same time as the baseline, while overshoot decreased and the wheel settled about four times sooner. The Energy tune took longer to rise and used about half the baseline energy over the same three-second window.
 
 | PID settings | Rise time (ms) | Settling time (ms) | Overshoot (%) | Drawn energy (mJ) |
 | --- | ---: | ---: | ---: | ---: |
@@ -143,6 +165,19 @@ For the tuning comparison, my baseline was the wheel running with its original f
 | Energy-focused | 99.8 | 160.6 | 0.0264 | 28.67 |
 
 <!-- ![Wheel speed versus time for the original and tuned gains on the same motor](docs/images/baseline-vs-tuned.png) -->
+
+### December comparison against untuned operation
+
+The December comparison uses the selected Balanced profile for each tuned controller and the same 3,000 rpm target for the open-loop motor. The untuned motor received a constant voltage chosen to hold the target speed at steady state. The untuned settling times come from the characterization report. The three-second untuned energy totals were calculated from the motor equations over the same window as the tuned runs. [Untuned characterization](Results/Motor%20with%20no%20tuning/1509B%206V%20and%2012V%20motor%20characteristics.txt)
+
+| Wheel-speed controller | 6 V settling (ms) | 12 V settling (ms) | 6 V energy drawn (mJ) | 12 V energy drawn (mJ) |
+| --- | ---: | ---: | ---: | ---: |
+| Untuned | 610.54 | 639.66 | 19.62 | 19.65 |
+| PID Balanced | 154.82 | 164.46 | 29.64 | 31.03 |
+| LQR Balanced | 178.11 | 178.00 | 32.24 | 33.16 |
+| LQI Balanced | 163.74 | 167.74 | 28.32 | 28.68 |
+
+The workbook also includes rise time, overshoot, net energy, peak power, peak current, and energy to settle. Its Charts tab has one chart per metric. [Controller tuning comparison](Results/Tuning/Controller%20Tuning%20Comparison.xlsx)
 
 ## 6. Learning how reaction wheels change spacecraft attitude
 
@@ -176,17 +211,54 @@ $$
 
 Here $\mathbf{q}_{e,v}$ is the vector part of the sign-adjusted error quaternion $q_e=q_{\mathrm{ref}}^{-1}\otimes q$. After limiting the torque, I use $-G^{\dagger}\tau_{\mathrm{cmd}}$ to allocate the command across the four wheels. Dividing each wheel’s share by its inertia gives a reference acceleration. Integrating gives the speed reference that its motor controller tracks. [Spacecraft model](Satellite_Attitude/satellite_attitude.slx) · [MATLAB reference implementation](Satellite_Attitude/test_attitude.m)
 
+### Holding pointing while the wheels spin down
+
+Once the pointing error and body rate satisfy their hold interval, I record `PointingSettled_s` and start draining the part of the commanded wheel momentum that lies in the null space of $G$. That part contributes zero net wheel momentum along the body axes. The outer PD loop stays active to hold the target through spin-down. [Spin-down transition](Satellite_Attitude/attitude_spin_down_step.m) · [Spacecraft model](Satellite_Attitude/satellite_attitude.slx)
+
+`ManeuverCompletion_s` records when both pointing limits and the measured speed limits for all four wheels have held for the final interval. The default wheel limit is ±1 rpm and the final hold is 1 s. Both times are measured from the attitude command. I verified that a run with initial angular momentum could settle pointing and report `NaN` for completion when the wheels remained above the stop band. The Simulink and MATLAB reference replays of the same 12 V diagonal slew agreed within 0.01 s on completion. [Completion metrics](Satellite_Attitude/attitude_maneuver_metrics.m)
+
 ## 10. Tuning the outer PD loop
 
 I set up the outer-loop search to tune a scalar proportional gain and a scalar derivative gain shared across all three body axes. The December 3 tuner design starts from the baseline, samples candidate pairs in log space, and refines promising gains with `fminsearch`. The proposed ranges were $10^{-6}$ to $5\times10^{-4}$ for $K_p$ and $10^{-5}$ to $5\times10^{-3}$ for $K_d$. [Outer PD tuner](Satellite_Attitude/tune_outer_pd.m)
 
-The tuning case uses a 300 s simulation with the rotation-vector command `[90; 90; 90]` in degrees. This is one rotation about the body diagonal. The three separate 10° axis tests in the comparison suite answer a different question. A candidate reaches the settling criterion when its attitude error stays at or below 0.20° for two seconds. For feasible candidates, the revised score gives equal weight to normalized settling time and drawn energy.
+The tuning case uses a 300 s simulation with the rotation-vector command `[90; 90; 90]` in degrees, which is a 155.88° rotation about the body diagonal. The three separate 10° axis tests in the comparison suite answer a different question. In the original search, a candidate reached the settling criterion when its attitude error stayed at or below 0.20° for two seconds. The objective gave equal weight to normalized settling time and drawn energy.
 
 $$
 S=\frac{t_{\mathrm{settle}}}{t_{\mathrm{available}}}
 +\frac{E_{\mathrm{drawn}}}{E_{\mathrm{baseline}}}.
 $$
 
-The tuner retains momentum and quaternion checks and reports peak wheel speed and final body rate. Body rate also remains the feedback signal for the derivative term. To document the outcome, I still need the selected `result.Best.Kp` and `result.Best.Kd`, the measured settling time and energy, and the attitude-error trace from a replay with those gains.
+The tuner retains momentum and quaternion checks and reports peak wheel speed and final body rate. Body rate also remains the feedback signal for the derivative term.
+
+### Outer PD verification with 12 V LQI Fast
+
+I ran the 300 s diagonal maneuver with the 12 V LQI Fast inner gains from trial 161. For this integration check, I set the maximum solver step to 0.05 s. The search evaluated 41 outer-gain pairs, including the baseline.
+
+| Outer PD setting | $K_p$ | $K_d$ | Settling time (s) | Drawn energy (J) |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | $5.0\times10^{-5}$ | $5.0\times10^{-4}$ | about 138 | 6.398 |
+| Best tested pair | $4.5021\times10^{-4}$ | $2.0452\times10^{-3}$ | 88.44 | 4.581 |
+
+I replayed the selected configuration through the simple attitude test. It reported 96.04 s of settling and 4.581 J of drawn energy, with peak wheel speed at 6,000 rpm. For this earlier run, the tuner used a 0.20° angle band and a 2 s hold. The replay used an angle band of about 3.12° and required body rate at or below 0.02°/s with a 1 s hold. Those were the criteria for the 96.04 s result. The attitude-error plot for this earlier run remains to be saved. [Outer PD tuner](Satellite_Attitude/tune_outer_pd.m) · [Simple replay test](Satellite_Attitude/test_attitude_simple.m)
 
 <!-- ![Attitude error versus time for the selected outer PD gains](docs/images/attitude-pd.png) -->
+
+### Completion-based tuning with 6 V LQI Balanced
+
+The current tuner uses `ManeuverCompletion_s` in the time term and retains motor energy drawn over the post-command simulation window in the energy term. Feasible trials must finish the maneuver and pass the momentum and quaternion checks. For the diagonal search, spin-down starts after 2 s within 0.20° of the target and 0.02°/s of body rate. I kept the inner LQI gains from trial 117 fixed. The search evaluated 41 outer PD trials, of which 25 were feasible, and selected trial 40. [Outer PD tuner](Satellite_Attitude/tune_outer_pd.m) · [Tuning workbook](Results/Satellite%20Attitude%20Results/LQI%206V%20-%20Outer%20PD%20Tuning%20-%2090%2090%2090.xlsx)
+
+| Replay measurement | Baseline outer PD | Selected outer PD |
+| --- | ---: | ---: |
+| $K_p$ (N·m/rad) | 0.0000500000 | 0.0004859014 |
+| $K_d$ (N·m·s/rad) | 0.0005000000 | 0.0022225524 |
+| Pointing settled (s) | 139.95 | 94.10 |
+| Maneuver complete (s) | 193.13 | 110.38 |
+| Total energy drawn at the motor terminals (J) | 4.782 | 4.188 |
+
+The selected gains cut completion time by 42.8% and energy draw by 12.4%. The run exceeded the separate 90 s goal in the detailed test suite. Calling `outer_pd_gains('LQI',6,'Balanced')` with three outputs returns the gains, source information, and a complete replay configuration. I used that configuration to reproduce both timestamps in the simple attitude test. [Gain catalog](Satellite_Attitude/outer_pd_gains.m) · [Attitude and spin-down](Results/Satellite%20Attitude%20Results/01%20Attitude%20and%20Spin-Down.png) · [Motor power and energy](Results/Satellite%20Attitude%20Results/02%20Motor%20Power%20and%20Energy.png) · [Outer PD search](Results/Satellite%20Attitude%20Results/03%20Outer%20PD%20Tuning.png)
+
+## 11. Comparing attitude replays side by side
+
+I built `visualize_attitude_comparison.m` to play the baseline and selected 6 V LQI runs on one timeline. The two panels use the same maneuver, inner gains, and camera view. Each shows the spacecraft body axes, the target direction, pointing error, fastest wheel speed, and both timing milestones. I tested playback, scrubbing, and geometry import using the placeholder satellite and a sample STL. [MATLAB viewer](Satellite_Attitude/visualize_attitude_comparison.m)
+
+The viewer currently loads STL. My next step is to export the Fusion assembly as STEP, check which part and face colors came through, and align the CAD axes with the simulation body axes before adding color-preserving import.
