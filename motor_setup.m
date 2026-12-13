@@ -18,7 +18,3 @@ motor_6v = Motor(motorNames{1}, R(1), L(1), Kt(1), Kb(1), ...
 % Initialize the 12V Motor
 motor_12v = Motor(motorNames{2}, R(2), L(2), Kt(2), Kb(2), ...
     J_rotor(2), J_flywheel(2), b(2), max_voltage(2));
-
-%% 3. Examples of calling the properties
-% You can now access any parameter or transfer function directly:
-disp(motor_6v.max_voltage)       % Returns 22

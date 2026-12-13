@@ -1,22 +1,9 @@
-%% Tune your hand-built PID using simulations of YOUR corrected model.
-% Save this script beside PID_tuning.slx in "Motor Tuning".
-% motor_setup.m and Motor.m should be in the parent folder or on the path.
-% Requires MATLAB, Simulink, and Control System Toolbox. No optimization
-% toolbox is required. This is a finite local search, not a global optimum.
-%
-% METHOD: pidtune starting points + random exploration + fminsearch on the
-% actual saturated model. Three choices expose the speed/energy tradeoff.
-% Energy in the objective = integral(max(V*I,0)) over a fixed 3-second window.
-% This does not assume regenerated energy is recoverable by your electronics.
-% No motor-driver losses, current limit, thermal model, or sensor noise added.
-%
-% REFERENCES:
-% https://www.mathworks.com/help/control/ref/dynamicsystem.pidtune.html
-% https://www.mathworks.com/help/control/ref/pidtuneoptions.html
-% https://www.mathworks.com/help/simulink/slref/anti-windup-control-using-a-pid-controller.html
-% https://www.mathworks.com/help/simulink/slref/simulink.simulationinput.setvariable.html
-% https://www.mathworks.com/help/matlab/ref/fminsearch.html
-% https://www.mathworks.com/help/control/ref/dynamicsystem.stepinfo.html
+%% Tune the PID speed controller for the 6 V and 12 V motors
+% The search starts with PI and filtered PID designs from each motor model.
+% A bounded search evaluates those designs with voltage saturation and
+% anti-windup enabled in PID_tuning.slx. It then refines the best designs
+% for the Energy, Balanced, and Fast profiles.
+% Results stay in pidResults until you call savePIDTuning().
 
 clear; clc;
 tuningFolder = fileparts(mfilename('fullpath'));
@@ -24,154 +11,272 @@ projectFolder = fileparts(fileparts(tuningFolder));
 addpath(projectFolder);
 motor_setup;
 
-%% 1. Target, voltage limits, and current gains for a fair baseline
-Target_speed = 3000*2*pi/60; % rad/s
-Vmax = motor_6v.max_voltage;
-assert(isscalar(Vmax) && isfinite(Vmax) && Vmax > 0, ...
-    'motor_setup must supply the motor maximum voltage.');
-Vmin = -Vmax;
-target_tf = motor_6v.omega_tf;
-current_tf = motor_6v.current_tf;
-Ff = 1/dcgain(target_tf); % Keep nominal steady-state feedforward fixed.
+%% Test conditions and search settings
+cfg.stepTime = 1;
+cfg.horizon = 3;
+cfg.tailWindow = 0.5;
+cfg.holdTime = 0.25;
+cfg.target = 3000*2*pi/60;
+cfg.maxOvershoot = 1;         % Percent of target
+cfg.maxTailError = 0.1;       % Percent of target over the final 0.5 s
+cfg.maxRise = 0.10;
+cfg.maxSettling = 0.30;
 
-% Replace this row with your CURRENT gains if you have changed them.
-%                 Kp                  Ki                  Kd    N  b
-baseline = [0.0587165113301753, 0.690049616376196, 1.47554594650596e-7, 50, 1, ...
-    0.690049616376196/0.0587165113301753]; % Final entry = Kaw.
-
-%% 2. Design goals: edit these numbers to express what "good" means
-cfg.stepTime = 1;             % Must match the Step block.
-cfg.horizon = 3;              % Compare ALL candidates from t=1 to t=4.
-cfg.tailWindow = 0.5;         % Last 0.5 s estimates steady-state behavior.
-cfg.holdTime = 0.25;          % Must remain settled for at least this long.
-cfg.target = Target_speed;
-cfg.maxOvershoot = 1;         % Percent of target (design goal, not a guarantee).
-cfg.maxTailError = 0.1;       % Worst absolute error in final window, percent.
-cfg.maxRise = 0.10;           % s, 10-90% rise-time goal.
-cfg.maxSettling = 0.30;       % s AFTER the step, with a +/-2% band.
-cfg.nRandom = 24;            % Increase for wider exploration.
-cfg.maxEvaluations = 100;    % Per profile; total roughly 340 simulations.
-cfg.selectedProfile = 2;     % 1 = Energy, 2 = Balanced, 3 = Fast.
-cfg.profileNames = ["Energy", "Balanced", "Fast"];
-% Columns: rise time, settling time, fixed-window energy, peak drawn power,
-%          overshoot, estimated steady-state error. All are normalized.
+cfg.bandwidths = [10 30 80 160]; % Target crossover frequencies, rad/s
+cfg.phaseMargin = 70;            % Target phase margin for the linear designs, deg
+cfg.nRandom = 18;
+cfg.maxEvaluations = 45;         % Local-search evaluations per profile
+cfg.randomSeed = 7;
+cfg.selectedProfile = 2;
+cfg.profileNames = ["Energy","Balanced","Fast"];
+cfg.gainNames = {'Kp','Ki','Kd','N','b','Kaw'};
 cfg.weights = [0.4 0.5 5.0 2.0 1.0 1.0; ...
                1.0 2.0 2.0 1.0 2.0 2.0; ...
                3.0 4.0 0.5 0.2 2.0 2.0];
-
-% Search bounds: [Kp Ki Kd N b Kaw]. Positive gains use logarithmic scaling.
-cfg.lower = [1e-4, 1e-4, 1e-10, 20,   0, 0.1];
-cfg.upper = [0.30, 10,   1e-3,  2000, 1, 1000];
+% Gain order is [Kp Ki Kd N b Kaw]. The offset lets Kd be exactly zero
+% for a PI seed while allocating more search resolution to small gains.
+cfg.lower = [1e-4 1e-4 0    20   0 0.1];
+cfg.upper = [0.30 10   1e-3 2000 1 1000];
+cfg.gainOffset = [0 0 1e-9 0 0 0];
 cfg.logColumns = [1 2 3 4 6];
-rng(7); % Repeatable search starting points.
 
-%% 3. Load the corrected model; keep its saved wiring and solver settings
+%% Run each motor against the same command with its own plant and voltage limit
 modelFile = fullfile(tuningFolder,'PID_tuning.slx');
-if ~isfile(modelFile)
-    [file,folder] = uigetfile('*.slx','Select your corrected PID_tuning model');
-    assert(~isequal(file,0),'No model selected.');
-    modelFile = fullfile(folder,file);
-end
+assert(isfile(modelFile),'Could not find %s.',modelFile);
 [~,model] = fileparts(modelFile);
 load_system(modelFile);
 maxStep = str2double(get_param(model,'MaxStep'));
-assert(isfinite(maxStep) && maxStep <= 1e-4 && maxStep > 0, ...
+assert(isfinite(maxStep) && maxStep > 0 && maxStep <= 1e-4, ...
     'Set the saved model maximum solver step to 1e-4 s, then rerun.');
 
-% SimulationInput changes VARIABLE VALUES for each trial. It does not
-% reconnect wires or replace the settings inside your blocks.
-baseInput = Simulink.SimulationInput(model);
-variables = {'motor_6v','target_tf','current_tf','Target_speed','Vmax','Vmin','Ff'};
-values = {motor_6v,target_tf,current_tf,Target_speed,Vmax,Vmin,Ff};
-for k = 1:numel(variables)
-    baseInput = baseInput.setVariable(variables{k},values{k});
+pidResults(1) = tuneMotor(motor_6v,model,cfg);
+pidResults(2) = tuneMotor(motor_12v,model,cfg);
+savePIDTuning = @() writeTuningFiles(tuningFolder,pidResults);
+fprintf('\nCall savePIDTuning() to save both workbooks.\n');
+
+for motorIndex = 1:numel(pidResults)
+    plotComparison(pidResults(motorIndex),cfg.target);
 end
 
-%% 4. Measure the baseline and generate starting gains
-fprintf('\nMeasuring current gains in the saved model...\n');
-[baselineMetrics,~] = simulateGains(baseline,baseInput,cfg);
-cfg.energyScale = max(baselineMetrics.EnergyDrawn_J,1e-9);
-cfg.powerScale = max(baselineMetrics.PeakPower_W,1e-9);
-disp(struct2table(baselineMetrics));
-fprintf('Settling times above are measured AFTER the step at t=1 s.\n');
+%% Tune one motor and collect its settings, selected profiles, and trial history
+function result = tuneMotor(motor,model,cfg)
+    cfg.Vmax = motor.max_voltage;
+    cfg.Vmin = -cfg.Vmax;
+    plant = motor.omega_tf;
+    feedforward = 1/dcgain(plant);
+    holdVoltage = feedforward*cfg.target;
+    assert(isfinite(holdVoltage) && holdVoltage > 0 && holdVoltage < cfg.Vmax, ...
+        'The %.0f rpm target is outside the modeled steady-state range of %s.', ...
+        cfg.target*60/(2*pi),motor.name);
+    holdCurrent = dcgain(motor.current_tf)*holdVoltage;
+    spinEnergy = 0.5*motor.inertia_total*cfg.target^2;
+    cfg.energyScale = spinEnergy + cfg.horizon*holdVoltage*holdCurrent;
+    cfg.powerScale = cfg.Vmax^2/motor.resistance;
 
-seeds = baseline;
-options = pidtuneOptions('PhaseMargin',70,'DesignFocus','reference-tracking');
-for bandwidth = [10 30 80 160] % Linear designs are STARTING POINTS only.
-    for kind = ["PI" "PIDF"]
-        C = pidtune(target_tf,char(kind),bandwidth,options);
-        filterN = 50;
-        if C.Tf > 0, filterN = 1/C.Tf; end
-        p = [C.Kp,C.Ki,max(C.Kd,1e-10),filterN,1,C.Ki/max(C.Kp,1e-9)];
-        seeds(end+1,:) = min(max(p,cfg.lower),cfg.upper); %#ok<SAGROW>
+    input = Simulink.SimulationInput(model);
+    input = input.setVariable('target_tf',plant);
+    input = input.setVariable('current_tf',motor.current_tf);
+    input = input.setVariable('Target_speed',cfg.target);
+    input = input.setVariable('Vmax',cfg.Vmax);
+    input = input.setVariable('Vmin',cfg.Vmin);
+    input = input.setVariable('Ff',feedforward);
+    input = input.setModelParameter('StopTime',num2str(cfg.stepTime+cfg.horizon,16));
+
+    fprintf('\nTuning %s at %.0f rpm\n',motor.name,cfg.target*60/(2*pi));
+    [seeds,sources] = linearDesigns(plant,holdVoltage,cfg);
+    [selected,history] = searchGains(seeds,sources,input,cfg);
+    comparison = [table(cfg.profileNames(:),'VariableNames',{'Profile'}),history(selected,:)];
+    disp(comparison(:,{'Profile','RiseTime_s','SettlingTime_s','Overshoot_pct', ...
+        'EnergyDrawn_J','PeakCurrent_A','MeetsGoals'}));
+    if ~comparison.MeetsGoals(cfg.selectedProfile)
+        warning('The selected %s profile for %s missed at least one goal.', ...
+            cfg.profileNames(cfg.selectedProfile),motor.name);
     end
+
+    responses = cell(height(comparison),1);
+    for k = 1:height(comparison)
+        [~,responses{k}] = simulateGains(table2array(comparison(k,cfg.gainNames)),input,cfg);
+    end
+    selectedGains = table2struct(comparison(cfg.selectedProfile,cfg.gainNames));
+    selectedGains.Ff = feedforward;
+    selectedGains.Target_speed = cfg.target;
+    selectedGains.Vmax = cfg.Vmax;
+    selectedGains.Vmin = cfg.Vmin;
+    selectedGains.motorName = string(motor.name);
+
+    result.Motor = string(motor.name);
+    result.Gains = selectedGains;
+    result.Comparison = comparison;
+    result.History = history;
+    result.Responses = responses;
+    result.Settings = settingsTable(motor,cfg,holdVoltage);
+    result.Weights = [table(cfg.profileNames(:),'VariableNames',{'Profile'}), ...
+        array2table(cfg.weights,'VariableNames',{'RiseTime','SettlingTime', ...
+        'DrawnEnergy','PeakDrawnPower','Overshoot','SteadyStateError'})];
 end
 
-%% 5. Search using your actual Simulink responses
-[gains,searchHistory] = searchGains(seeds,baselineMetrics,baseInput,cfg);
+%% Generate candidates from the linear motor model
+function [seeds,sources] = linearDesigns(plant,holdVoltage,cfg)
+    options = pidtuneOptions('PhaseMargin',cfg.phaseMargin,'DesignFocus','reference-tracking');
+    seeds = zeros(0,numel(cfg.gainNames));
+    sources = strings(0,1);
+    for bandwidth = cfg.bandwidths
+        for kind = ["PI","PIDF"]
+            [controller,info] = pidtune(plant,char(kind),bandwidth,options);
+            if ~info.Stable
+                continue
+            end
+            filterRate = 50;
+            if controller.Tf > 0
+                filterRate = 1/controller.Tf;
+            end
+            trackingRate = controller.Ki/max(controller.Kp,cfg.lower(1));
+            gains = [controller.Kp controller.Ki controller.Kd filterRate 1 trackingRate];
+            gains = min(max(gains,cfg.lower),cfg.upper);
 
-%% 6. Compare the baseline and the three selected choices
-labels = ["Baseline",cfg.profileNames];
-allGains = [baseline;gains];
-records = repmat(baselineMetrics,4,1);
-responses = cell(4,1);
-for k = 1:4
-    [records(k),responses{k}] = simulateGains(allGains(k,:),baseInput,cfg);
-end
-comparison = [table(labels','VariableNames',{'Choice'}), ...
-    array2table(allGains,'VariableNames',{'Kp','Ki','Kd','N','b','Kaw'}), ...
-    struct2table(records)];
-disp(comparison);
-if ~any(comparison.MeetsGoals(2:end))
-    warning(['No tested candidate met every goal. Inspect the table and ' ...
-        'increase the search budget or revise the goals; do not assume success.']);
-end
-
-%% 7. Leave the chosen gains in the workspace for your normal metrics script
-p = gains(cfg.selectedProfile,:);
-Kp = p(1); Ki = p(2); Kd = p(3); N = p(4); b = p(5); Kaw = p(6);
-fprintf('\nSelected profile: %s\n',cfg.profileNames(cfg.selectedProfile));
-fprintf('Kp=%.12g; Ki=%.12g; Kd=%.12g; N=%.12g; b=%.12g; Kaw=%.12g;\n',p);
-fprintf('Ff=%.12g; Vmax=%.12g; Vmin=%.12g; Target_speed=%.12g;\n', ...
-    Ff,Vmax,Vmin,Target_speed);
-gainData = struct('Kp',Kp,'Ki',Ki,'Kd',Kd,'N',N,'b',b,'Kaw',Kaw, ...
-    'Ff',Ff,'Vmax',Vmax,'Vmin',Vmin,'Target_speed',Target_speed);
-savePIDTuning = @() writeTuningFiles(tuningFolder,gainData,comparison,searchHistory);
-fprintf('To save this run, call savePIDTuning() in the Command Window.\n');
-
-figure('Name','PID tuning comparison');
-tiledlayout(3,1);
-for panel = 1:3
-    nexttile; hold on; grid on;
-    for k = 1:4
-        r = responses{k};
-        if panel == 1, y = r.omega;
-        elseif panel == 2, y = r.power;
-        else, y = r.current;
+            % A smaller setpoint weight leaves voltage headroom at the step.
+            weightedGains = gains;
+            weightedGains(5) = min(1,max(0,(0.85*cfg.Vmax-holdVoltage)/(gains(1)*cfg.target)));
+            seeds = [seeds;gains;weightedGains]; %#ok<AGROW>
+            label = sprintf('%s at %g rad/s',kind,bandwidth);
+            sources = [sources;string(label);string(label) + " with setpoint weighting"]; %#ok<AGROW>
         end
-        plot(r.t,y,'LineWidth',1.3,'DisplayName',labels(k));
     end
-    if panel == 1
-        yline(Target_speed,'k:','Target','HandleVisibility','off');
-        ylabel('\omega (rad/s)'); legend('Location','best');
-    elseif panel == 2, ylabel('Terminal power (W)');
-    else, ylabel('Current (A)'); xlabel('Time after step (s)');
+    assert(~isempty(seeds),'pidtune did not return a stable PI or PIDF design.');
+end
+
+%% Search the saturated Simulink model and retain the best result per profile
+function [selected,history] = searchGains(seeds,seedSources,baseInput,cfg)
+    X = zeros(0,numel(cfg.gainNames));
+    P = X;
+    metrics = repmat(failedMetrics(),0,1);
+    sources = strings(0,1);
+    failures = strings(0,1);
+    stream = RandStream('mt19937ar','Seed',cfg.randomSeed);
+
+    for k = 1:size(seeds,1)
+        evaluate(gainCoordinates(seeds(k,:),cfg),1,seedSources(k));
+    end
+    if all(strlength(failures) > 0)
+        error('All linear designs failed in Simulink. First error: %s',failures(1));
+    end
+    for k = 1:cfg.nRandom
+        evaluate(rand(stream,1,numel(cfg.gainNames)),1,"Random search");
+    end
+
+    options = optimset('Display','off','MaxFunEvals',cfg.maxEvaluations, ...
+        'MaxIter',cfg.maxEvaluations,'TolX',1e-3,'TolFun',1e-3);
+    for profile = 1:numel(cfg.profileNames)
+        [~,best] = min(arrayfun(@(m) designScore(m,cfg,profile),metrics));
+        fprintf('Refining %s profile...\n',cfg.profileNames(profile));
+        % Put the initial simplex inside the bounds even when a seed is on an edge.
+        start = min(max(X(best,:),0.02),0.94);
+        label = cfg.profileNames(profile) + " refinement";
+        fminsearch(@(x) evaluate(x,profile,label),start,options);
+    end
+
+    selected = zeros(numel(cfg.profileNames),1);
+    for profile = 1:numel(cfg.profileNames)
+        [~,selected(profile)] = min(arrayfun(@(m) designScore(m,cfg,profile),metrics));
+    end
+    history = [table((1:size(P,1))',sources,'VariableNames',{'Trial','Source'}), ...
+        array2table(P,'VariableNames',cfg.gainNames),struct2table(metrics), ...
+        table(failures,'VariableNames',{'SimulationError'})];
+
+    function score = evaluate(x,profile,source)
+        if any(~isfinite(x))
+            score = 1e12;
+            return
+        end
+        if any(x < 0) || any(x > 1)
+            score = 100 + sum((x-min(max(x,0),1)).^2);
+            return
+        end
+        match = find(max(abs(X-x),[],2) < 1e-12,1);
+        if ~isempty(match)
+            score = designScore(metrics(match),cfg,profile);
+            return
+        end
+        p = gainsFromCoordinates(x,cfg);
+        failure = "";
+        try
+            m = simulateGains(p,baseInput,cfg);
+        catch err
+            if strcmp(err.identifier,'MATLAB:OperationTerminated'), rethrow(err); end
+            m = failedMetrics();
+            failure = string(err.message);
+        end
+        X(end+1,:) = x;
+        P(end+1,:) = p;
+        metrics(end+1,1) = m;
+        sources(end+1,1) = source;
+        failures(end+1,1) = failure;
+        score = designScore(m,cfg,profile);
+        if mod(size(P,1),20) == 0
+            fprintf('  %d candidates tested\n',size(P,1));
+        end
     end
 end
 
-%% Write tuning files only when savePIDTuning() is called
-function writeTuningFiles(folder,gainData,comparison,searchHistory)
-    writetable(comparison,fullfile(folder,'motor_tuning_comparison.csv'));
-    writetable(searchHistory,fullfile(folder,'motor_tuning_history.csv'));
-    save(fullfile(folder,'tuned_motor_gains.mat'),'-struct','gainData');
-    fprintf('PID tuning files saved in %s\n',folder);
+function m = failedMetrics()
+    m = struct('RiseTime_s',Inf,'SettlingTime_s',Inf,'Overshoot_pct',Inf, ...
+        'SSE_pct',Inf,'TailMaxError_pct',Inf,'EnergyDrawn_J',Inf, ...
+        'NetEnergy_J',Inf,'AverageDrawnPower_W',Inf,'PeakPower_W',Inf, ...
+        'PeakCurrent_A',Inf,'EnergyToSettle_J',NaN,'MeetsGoals',false);
 end
 
-%% Helper functions: evaluation, scoring, and search
+function score = designScore(m,cfg,profile)
+    if ~isfinite(m.EnergyDrawn_J)
+        score = 1e12;
+        return
+    end
+    rise = m.RiseTime_s;
+    settling = m.SettlingTime_s;
+    if ~isfinite(rise), rise = 10*cfg.horizon; end
+    if ~isfinite(settling), settling = 10*cfg.horizon; end
+    terms = [rise/cfg.maxRise,settling/cfg.maxSettling,m.EnergyDrawn_J/cfg.energyScale, ...
+        m.PeakPower_W/cfg.powerScale,m.Overshoot_pct/cfg.maxOvershoot, ...
+        m.SSE_pct/cfg.maxTailError];
+    cost = sum(cfg.weights(profile,:).*terms);
+    if m.MeetsGoals
+        score = normalizedCost(cost);
+        return
+    end
+    violations = max([terms([1 2 5]),m.TailMaxError_pct/cfg.maxTailError, ...
+        settling/(cfg.horizon-cfg.holdTime)]-1,0);
+    score = 1 + normalizedCost(sum(violations.^2) + 0.01*normalizedCost(cost));
+end
+
+function y = normalizedCost(x)
+    y = (2/pi)*atan(x);
+end
+
+function x = gainCoordinates(p,cfg)
+    lower = searchScale(cfg.lower,cfg);
+    upper = searchScale(cfg.upper,cfg);
+    x = min(max((searchScale(p,cfg)-lower)./(upper-lower),0),1);
+end
+
+function p = gainsFromCoordinates(x,cfg)
+    lower = searchScale(cfg.lower,cfg);
+    upper = searchScale(cfg.upper,cfg);
+    p = lower+x.*(upper-lower);
+    cols = cfg.logColumns;
+    p(cols) = 10.^p(cols)-cfg.gainOffset(cols);
+    p = min(max(p,cfg.lower),cfg.upper);
+end
+
+function p = searchScale(p,cfg)
+    cols = cfg.logColumns;
+    p(cols) = log10(p(cols)+cfg.gainOffset(cols));
+end
+
+%% Simulate one candidate using the saved PID model
 function [m,r] = simulateGains(p,baseInput,cfg)
-    names = {'Kp','Ki','Kd','N','b','Kaw'};
     input = baseInput;
-    for j = 1:6, input = input.setVariable(names{j},p(j)); end
+    for j = 1:numel(cfg.gainNames)
+        input = input.setVariable(cfg.gainNames{j},p(j));
+    end
     out = sim(input);
     assert(any(strcmp(who(out),'logsout')), ...
         'Missing logsout: enable model signal logging and mark the three wires.');
@@ -189,12 +294,16 @@ function [m,r] = simulateGains(p,baseInput,cfg)
     % Merge adaptive sample times so electrical transients are retained.
     t = unique([cfg.stepTime;tw;tv;ti;endTime;endTime-cfg.tailWindow]);
     t = t(t >= cfg.stepTime & t <= endTime);
-    omega = interp1(tw,w,t); voltage = interp1(tv,v,t); current = interp1(ti,i,t);
+    omega = interp1(tw,w,t,'linear','extrap');
+    voltage = interp1(tv,v,t,'linear','extrap');
+    current = interp1(ti,i,t,'linear','extrap');
+    assert(max(abs(voltage)) <= cfg.Vmax+1e-6,'Applied voltage exceeded the motor limit.');
     t = t-cfg.stepTime; % Critical: remove the one-second command delay.
     power = voltage.*current;
     drawnPower = max(power,0);
     err = cfg.target-omega;
     S = stepinfo(omega,t,cfg.target,0,'SettlingTimeThreshold',0.02);
+    m = failedMetrics();
     m.RiseTime_s = S.RiseTime;
     outside = find(abs(err) > 0.02*cfg.target,1,'last');
     if isempty(outside), settling = 0;
@@ -237,87 +346,66 @@ function [t,y] = signalData(logs,name)
     [t,keep] = unique(t,'last'); y = y(keep);
 end
 
-function score = designScore(m,cfg,profile)
-    rise = m.RiseTime_s; settling = m.SettlingTime_s;
-    if ~isfinite(rise), rise = 10*cfg.horizon; end
-    if ~isfinite(settling), settling = 10*cfg.horizon; end
-    terms = [rise/0.05,settling/0.15,m.EnergyDrawn_J/cfg.energyScale, ...
-        m.PeakPower_W/cfg.powerScale,m.Overshoot_pct/max(cfg.maxOvershoot,0.01), ...
-        m.SSE_pct/max(cfg.maxTailError,0.001)];
-    cost = sum(cfg.weights(profile,:).*terms);
-    % Feasible designs take priority over weighted tradeoffs. These are
-    % numerical penalties, NOT guarantees of a feasible/global solution.
-    violations = max([rise/cfg.maxRise,settling/cfg.maxSettling, ...
-        m.Overshoot_pct/cfg.maxOvershoot,m.TailMaxError_pct/cfg.maxTailError, ...
-        settling/(cfg.horizon-cfg.holdTime)]-1,0);
-    if any(violations > 0), score = 1e3+1e3*sum(violations.^2)+cost;
-    else, score = cost;
-    end
-    if ~isfinite(score), score = 1e12; end
+%% Report setup and manual workbook export
+function settings = settingsTable(motor,cfg,holdVoltage)
+    settings = table(string(motor.name),cfg.Vmax,cfg.target*60/(2*pi), ...
+        holdVoltage,cfg.stepTime,cfg.horizon,cfg.tailWindow,cfg.holdTime, ...
+        cfg.maxRise,cfg.maxSettling,cfg.maxOvershoot,cfg.maxTailError, ...
+        cfg.energyScale,cfg.powerScale,string(strtrim(sprintf('%g ',cfg.bandwidths))), ...
+        cfg.phaseMargin,cfg.nRandom,cfg.randomSeed,cfg.maxEvaluations, ...
+        cfg.profileNames(cfg.selectedProfile),'VariableNames',{'Motor', ...
+        'SupplyLimit_V','TargetSpeed_rpm','NominalHoldVoltage_V','StepTime_s', ...
+        'EnergyWindow_s','TailWindow_s','SettlingHold_s','MaxRiseTime_s', ...
+        'MaxSettlingTime_s','MaxOvershoot_pct','MaxTailError_pct','EnergyScale_J', ...
+        'PeakPowerScale_W','SeedBandwidths_rad_s','SeedPhaseMargin_deg', ...
+        'RandomTrials','RandomSeed','RefinementBudgetPerProfile','SelectedProfile'});
 end
 
-function x = encodeGains(p,cfg)
-    a = cfg.lower; z = cfg.upper;
-    p(cfg.logColumns) = log10(p(cfg.logColumns));
-    a(cfg.logColumns) = log10(a(cfg.logColumns));
-    z(cfg.logColumns) = log10(z(cfg.logColumns));
-    x = (p-a)./(z-a);
+function writeTuningFiles(folder,results)
+    for k = 1:numel(results)
+        result = results(k);
+        file = fullfile(folder,sprintf('PID tuning results - %gv.xlsx',result.Gains.Vmax));
+        writetable(excelValues(result.Comparison),file,'Sheet','Comparison','WriteMode','replacefile');
+        writetable(excelValues(result.History),file,'Sheet','All Trials');
+        writetable(result.Settings,file,'Sheet','Motor and Goals');
+        writetable(result.Weights,file,'Sheet','Profile Weights');
+        fprintf('Saved %s\n',file);
+    end
 end
 
-function p = decodeGains(x,cfg)
-    a = cfg.lower; z = cfg.upper;
-    a(cfg.logColumns) = log10(a(cfg.logColumns));
-    z(cfg.logColumns) = log10(z(cfg.logColumns));
-    p = a+x.*(z-a);
-    p(cfg.logColumns) = 10.^p(cfg.logColumns);
-end
-
-function [gains,history] = searchGains(seeds,m0,baseInput,cfg)
-    % Nested evaluation function caches trials and keeps all tested gains.
-    X = encodeGains(seeds(1,:),cfg); P = seeds(1,:);
-    M = m0; failures = ""; nFailed = 0;
-    for j = 2:size(seeds,1), evaluate(encodeGains(seeds(j,:),cfg),1); end
-    for j = 1:cfg.nRandom, evaluate(rand(1,6),1); end
-    options = optimset('Display','off','MaxFunEvals',cfg.maxEvaluations, ...
-        'MaxIter',cfg.maxEvaluations,'TolX',1e-3,'TolFun',1e-3);
-    for profile = 1:3
-        scores = arrayfun(@(m) designScore(m,cfg,profile),M);
-        [~,best] = min(scores);
-        fprintf('\nRefining %s profile...\n',cfg.profileNames(profile));
-        fminsearch(@(x) evaluate(x,profile),X(best,:),options);
-    end
-    gains = zeros(3,6);
-    for profile = 1:3
-        scores = arrayfun(@(m) designScore(m,cfg,profile),M);
-        [~,best] = min(scores); gains(profile,:) = P(best,:);
-    end
-    history = [array2table(P,'VariableNames',{'Kp','Ki','Kd','N','b','Kaw'}), ...
-        struct2table(M(:)),table(failures(:),'VariableNames',{'SimulationError'})];
-    if nFailed > 0
-        warning('%d trials failed. See the SimulationError column in searchHistory.',nFailed);
-    end
-
-    function value = evaluate(x,profile)
-        if any(~isfinite(x)) || any(x < 0) || any(x > 1)
-            value = 1e12+sum((x-0.5).^2); return
+function T = excelValues(T)
+    for column = 1:width(T)
+        name = T.Properties.VariableNames{column};
+        values = T.(name);
+        if isnumeric(values) && any(~isfinite(values(:)))
+            cells = num2cell(values);
+            cells(isnan(values)) = {'Unavailable'};
+            cells(isinf(values) & values > 0) = {'Not reached'};
+            cells(isinf(values) & values < 0) = {'-Inf'};
+            T.(name) = cells;
         end
-        match = find(max(abs(X-x),[],2) < 1e-12,1);
-        if ~isempty(match), value = designScore(M(match),cfg,profile); return; end
-        p = decodeGains(x,cfg); failure = "";
-        try
-            m = simulateGains(p,baseInput,cfg);
-        catch err
-            % Let Ctrl+C stop the run; do not silently swallow cancellation.
-            if strcmp(err.identifier,'MATLAB:OperationTerminated'), rethrow(err); end
-            m = m0; fields = fieldnames(m);
-            for f = 1:numel(fields), m.(fields{f}) = Inf; end
-            m.MeetsGoals = false;
-            failure = string(err.message); nFailed = nFailed+1;
+    end
+end
+
+function plotComparison(result,target)
+    figure('Name',result.Motor + " PID tuning");
+    tiledlayout(3,1);
+    signals = {'omega','power','current'};
+    units = {'Speed (rad/s)','Terminal power (W)','Current (A)'};
+    for panel = 1:numel(signals)
+        nexttile; hold on; grid on;
+        for k = 1:numel(result.Responses)
+            r = result.Responses{k};
+            plot(r.t,r.(signals{panel}),'LineWidth',1.3, ...
+                'DisplayName',result.Comparison.Profile(k));
         end
-        X(end+1,:) = x; P(end+1,:) = p; M(end+1) = m; failures(end+1) = failure;
-        value = designScore(m,cfg,profile);
-        if mod(size(P,1),10) == 0
-            fprintf('Tested %d gain sets (%d simulation failures).\n',size(P,1),nFailed);
+        ylabel(units{panel});
+        if panel == 1
+            yline(target,'k--','Target','HandleVisibility','off');
+            legend('Location','best');
+        end
+        if panel == numel(signals)
+            xlabel('Time after step (s)');
         end
     end
 end

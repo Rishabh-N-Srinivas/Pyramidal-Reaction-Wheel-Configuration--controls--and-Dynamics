@@ -1,0 +1,28 @@
+6V:
+RiseTime: 0.3429
+TransientTime: 0.6105
+SettlingTime: 0.6105
+SettlingMin: 240.3010
+SettlingMax: 265.5016
+Overshoot: 0
+Undershoot: 0
+Peak: 265.5016
+PeakTime: 1.1427
+
+12V:
+RiseTime: 0.3592
+TransientTime: 0.6397
+SettlingTime: 0.6397
+SettlingMin: 119.6653
+SettlingMax: 132.2145
+Overshoot: 0
+Undershoot: 0
+Peak: 132.2145
+PeakTime: 1.1972
+
+ENERGY ANALYSIS: Speed target
+           Motor            AppliedVoltage_V    TimeToGoal_s    EnergyToGoal_J    SpeedAtGoal_rpm
+    ____________________    ________________    ____________    ______________    _______________
+
+    {'1509T006B - 6 V' }         1.1825           0.61054          0.011283            2940      
+    {'1509T012B - 12 V'}         2.3746           0.63966          0.011388            2940      
